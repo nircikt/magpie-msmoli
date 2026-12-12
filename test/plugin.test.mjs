@@ -2408,6 +2408,54 @@ test("a cancelled task also drops the like pool", async () => {
   } finally { globalThis.fetch = orig; R10.resetCatalogCache() }
 })
 
+// A real loopback server, not a fetch stub: both defects lived in undici's own
+// error shapes ("fetch failed" / an HTML error page), which a stub cannot produce.
+test("site outages and login bounces are named, not disguised as parser faults", async () => {
+  const { createServer } = await import("node:http")
+  const server = createServer((req, res) => {
+    if (req.url === "/r302") { res.writeHead(302, { Location: "https://example.com/login" }); res.end(); return }
+    if (req.url === "/r502") { res.writeHead(502, { "Content-Type": "text/html" }); res.end("<html><title>502 Bad Gateway</title>nginx</html>"); return }
+    if (req.url === "/r200html") { res.writeHead(200, { "Content-Type": "text/html" }); res.end("<html>captcha</html>"); return }
+    if (req.url === "/r503json") { res.writeHead(503, { "Content-Type": "application/json" }); res.end('{"success":false,"message":"busy"}'); return }
+    res.writeHead(200, { "Content-Type": "application/json" }); res.end('{"success":true,"data":{}}')
+  })
+  await new Promise((r) => server.listen(0, "127.0.0.1", r))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const call = (p) => R10.requestJson(base, R10.cookieJarFrom(R9_TOKEN), p, {})
+  try {
+    // 302: undici throws TypeError "fetch failed" with cause "unexpected redirect".
+    await assert.rejects(call("/r302"), (e) => {
+      assert.match(e.message, /重定向/, `a login bounce must name itself, got: ${e.message}`)
+      assert.ok(!/fetch failed/.test(e.message), "the bare transport text must not survive")
+      return true
+    })
+    // 502 + HTML: the status is the diagnosis, not "non-JSON".
+    await assert.rejects(call("/r502"), (e) => {
+      assert.match(e.message, /502/, `the outage status must be named, got: ${e.message}`)
+      assert.ok(!/^ModelScope 返回了非 JSON/.test(e.message), "an outage must not be blamed on the parser")
+      return true
+    })
+    // 200 + HTML really is a payload problem (captcha wall): keep that wording, add the status.
+    await assert.rejects(call("/r200html"), /非 JSON 响应（HTTP 200）/)
+    // A JSON error envelope still comes back as a response, untouched.
+    const r = await call("/r503json")
+    assert.equal(r.response.status, 503)
+    assert.equal(r.body.success, false)
+  } finally { await new Promise((r) => server.close(r)) }
+})
+
+test("a host abort keeps its own identity through the redirect rewrite", async () => {
+  const ctrl = new AbortController(); ctrl.abort()
+  await assert.rejects(
+    () => R10.requestJson(SITE, R10.cookieJarFrom(R9_TOKEN), "/openapi/v1/magicubes/balance", { signal: ctrl.signal }),
+    (e) => {
+      assert.ok(!/重定向/.test(e.message), "an abort must never be relabelled as a redirect")
+      assert.ok(e.name === "AbortError" || e.name === "TimeoutError" || /abort/i.test(e.message), `abort identity lost: ${e.name} ${e.message}`)
+      return true
+    },
+  )
+})
+
 test("cleanup temp state dir", () => {
   rmSync(STATE_TMP, { recursive: true, force: true })
   assert.ok(true)

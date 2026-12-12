@@ -1,4 +1,4 @@
-// ModelScope Magicube companion for magpie — v0.3.18
+// ModelScope Magicube companion for magpie — v0.3.19
 // Model calls (official OpenAI-compatible API), usage card, daily sign-in and
 // like tasks. All write actions are the account-holder's own: the plugin only
 // performs what a logged-in user does on the site (daily login, starring
@@ -15,7 +15,7 @@ const PROVIDER_NAME = "ModelScope 魔粒"
 const API_BASE = "https://api-inference.model\u0073cope.cn/v1"
 const API_ORIGIN = new URL(API_BASE).origin
 const SITES = ["https://model\u0073cope.cn", "https://model\u0073cope.ai"]
-const UA = "modelscope/0.3.18 (+https://model\u0073cope.cn)"
+const UA = "modelscope/0.3.19 (+https://model\u0073cope.cn)"
 const MAX_BODY = 256 * 1024
 const REQUEST_TIMEOUT_MS = 10_000
 const DEFAULT_MODEL = "Qwen/Qwen3.5-35B-A3B"
@@ -489,13 +489,26 @@ async function requestJson(site, jar, path, { method = "GET", body, fetchImpl = 
   if (body !== undefined) headers["Content-Type"] = "application/json"
   const write = method === "POST" || method === "PUT" || method === "DELETE"
   if (write && jar.csrf()) headers["X-CSRF-TOKEN"] = jar.csrf()
-  const response = await fetchImpl(url, {
-    method,
-    headers,
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    redirect: "error",
-    signal: mergeSignals([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  })
+  let response
+  try {
+    response = await fetchImpl(url, {
+      method,
+      headers,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      redirect: "error",
+      signal: mergeSignals([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
+  } catch (error) {
+    // undici surfaces a refused redirect as `TypeError: fetch failed` with
+    // cause "unexpected redirect". The bare text sent the reader hunting a
+    // network fault when the site actually bounced us to a login page.
+    // Only this one shape is rewritten — aborts and real network faults keep
+    // their original identity so cancellation logic upstream still recognises them.
+    if (/unexpected redirect/i.test(String(error?.cause?.message || ""))) {
+      throw new Error("站点重定向到别处（通常是登录跳转），已拒绝跟随")
+    }
+    throw error
+  }
   const length = Number(response.headers?.get?.("content-length") ?? NaN)
   // Same wire discipline as the chunked path: a declared-oversized body must be
   // cancelled, not left checked out until GC.
@@ -532,7 +545,13 @@ async function requestJson(site, jar, path, { method = "GET", body, fetchImpl = 
     throw new Error("不支持的响应流")
   }
   let parsed = null
-  try { parsed = text ? JSON.parse(text) : {} } catch { throw new Error("ModelScope 返回了非 JSON 响应") }
+  try { parsed = text ? JSON.parse(text) : {} } catch {
+    // A 5xx HTML error page is a SITE outage, not a parser problem: naming the
+    // status first stops the reader from debugging JSON that was never sent.
+    throw new Error(response.ok
+      ? `ModelScope 返回了非 JSON 响应（HTTP ${response.status}）`
+      : `站点 HTTP ${response.status}，返回了非 JSON 内容`)
+  }
   const signedIn = response.ok && okEnvelope(parsed)
   // Session and CSRF use the SAME gate: a 200 failed envelope must advance
   // neither, or the jar mixes an old session with a new-generation CSRF.
