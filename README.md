@@ -68,6 +68,8 @@ node scripts/check.mjs             # 交付自检（契约/manifest/源码卫生
 
 ## 变更记录
 
+- **0.3.20**：补上**模型倍率徽章**。此前 `modelEntry` 从不声明 `rate`，模型选择器因此不画倍率。现按厂商公布值逐模型声明：权威来源是 `GET /api/v1/inference/list_model_providers?ModelId=<id>` 的 `Data.Providers[Name=="ModelScope"].{CostTier, EstimatedMagicGrainCost}`（即模型页「调用消耗 N魔粒/次」），官方文档定义三档 轻量 0.5 / 主流 1 / 旗舰 2 魔粒/次，本账号流水实测吻合（standard 98魔粒/98次=1，ultra 48/24=2）。18 个模型全部实测：4 个 ultra=2×，14 个 standard=1×。`rate` 直接取每次魔粒数——主流 1 魔粒即 1× 基线。同时声明 `free:false`（都消耗魔粒）；**未实测的 id 一律不声明 `rate`**，绝不填 0（宿主把 0 读成免费）。`modelscope_models` 工具输出一并给出 `rate` / `magicube_per_call`。厂商原始应答存为 `test/fixtures/model-rates.json` 作独立 oracle，防止「值看着合理但档位错」蒙混过关。新增 3 项测试 + 2 项自检，4 条变异全部 KILLED。157 项测试全绿，38 项自检全绿。
+
 - **0.3.19**：修正确证的**错误诊断文案缺陷**（此前按低危保留，本轮收掉）。① 站点 5xx 返回 HTML 错误页时，JSON 解析失败被报成「ModelScope 返回了非 JSON 响应」，把站点故障说成解析器问题；现在非 2xx 直接报 `站点 HTTP 502，返回了非 JSON 内容`，2xx 带 HTML（验证码墙）仍报非 JSON 但附上状态码。② `redirect:"error"` 拒绝跟随时 undici 抛 `TypeError: fetch failed`（cause `unexpected redirect`），读者会去查网络故障，而实际是站点把请求弹去登录页；现在报 `站点重定向到别处（通常是登录跳转），已拒绝跟随`。只重写这一种 cause 形状，取消与真实网络故障保留原始 identity，上游取消判定不受影响。新增 2 项回归，用**真实 loopback HTTP 服务器**而非 fetch 桩（缺陷本身就在 undici 的错误形状里，桩造不出来），均经变异验证。154 项测试全绿，36 项自检全绿。
 
 - **0.3.18**：按要求改为**喜欢池每次任务做完即清空**。此前池有 10 分钟 TTL，跨任务复用同一份目录快照；现在整次任务（两个站点、成功/失败/取消所有出口）结束时丢弃，下次任务重新拉取实时目录，不会再从「本次已收藏过一部分」的旧快照里挑目标。清空点放在 `checkinCore` 而非 `runTasks`：后者对两个站点各跑一次，若按站点清空会在同一次调用内重复拉 20 页、挤占宿主 55s 取消窗口；TTL 现在只约束**单次任务内**的复用。新增 2 项回归（成功/失败出口、取消出口），均经变异验证；真机实测 `FETCH_1 400 ids/11855ms → CACHED 0ms → AFTER_RESET 400 ids/11735ms`。**代价**：`auto_likes>0` 的每次任务多付约 11.8s 目录拉取（20 个请求）；默认 `auto_likes=5` 全程约 28s，若把 `auto_likes` 调到 20 附近，最坏路径（24 次尝试 × 1.2s 间隔 + 池 11.8s + PUT 往返）会逼近 55s 工具窗口。152 项测试全绿，36 项自检全绿。

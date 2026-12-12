@@ -40,6 +40,9 @@ ok("api base official origin", new URL(entry.api).origin === "https://api-infere
 ok("modalities + capabilities both shaped", !!entry.models[T.DEFAULT_MODEL].modalities && !!entry.models[T.DEFAULT_MODEL].capabilities)
 ok("reasoning declared for measured model", T.modelEntry("Qwen/Qwen4-35B-A3B").capabilities.reasoning === true)
 ok("no legacy apiId field", T.modelEntry(T.DEFAULT_MODEL).apiId === undefined)
+// Without `rate` the picker draws no multiplier badge; 0 would read as free.
+ok("every live model declares a published magicube rate", T.LIVE_MODELS.every((id) => [0.5, 1, 2].includes(entry.models[id]?.rate)))
+ok("an unmeasured model declares no rate at all", T.modelEntry("someone/NotMeasured-999B").rate === undefined)
 
 console.log("loader truth:")
 const CHECK_TOKEN = "ms-" + "check-token"

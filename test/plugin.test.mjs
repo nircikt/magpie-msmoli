@@ -2408,6 +2408,61 @@ test("a cancelled task also drops the like pool", async () => {
   } finally { globalThis.fetch = orig; R10.resetCatalogCache() }
 })
 
+// The picker draws its multiplier badge from `rate`; omitting it draws nothing.
+test("every live model declares the vendor's per-call magicube cost as its rate", async () => {
+  const { LIVE_MODELS, RATE_MAP, modelEntry } = __test
+  // Independent oracle: the vendor's own answers, captured when the map was read.
+  // Checking "rate is one of 0.5/1/2" alone would let a wrong-but-plausible tier
+  // pass, so every value is compared against the recorded response instead.
+  const evidence = JSON.parse(readFileSync(new URL("./fixtures/model-rates.json", import.meta.url), "utf8"))
+  const TIER_COST = { light: 0.5, standard: 1, ultra: 2 }
+  for (const id of LIVE_MODELS) {
+    const seen = evidence.models[id]
+    assert.ok(seen, `${id} has no recorded vendor answer; re-measure before declaring a rate`)
+    const rate = RATE_MAP[id]
+    assert.equal(rate, seen.EstimatedMagicGrainCost, `${id} rate drifted from the vendor's published cost`)
+    assert.equal(rate, TIER_COST[seen.CostTier], `${id} rate disagrees with its ${seen.CostTier} tier`)
+    const m = modelEntry(id)
+    assert.equal(m.rate, rate, `${id} entry must carry the map's rate`)
+    assert.equal(m.free, false, `${id} spends magicube, so it is not free`)
+  }
+  // A map entry the vendor never answered for is an invented price.
+  for (const id of Object.keys(RATE_MAP)) {
+    assert.ok(evidence.models[id], `${id} is priced in RATE_MAP but absent from the vendor evidence`)
+  }
+})
+
+test("both catalog positions carry the same rate, and an unmeasured id invents none", async () => {
+  const { LIVE_MODELS, RATE_MAP, modelEntry, DEFAULT_MODEL } = __test
+  const p = await pluginFactory({})
+  const cfg = {}
+  await p.config(cfg)
+  const staticModels = cfg.provider["msmoli-plus"].models
+  const dynamic = await p.provider.models(null, { auth: { type: "api", key: "ms-" + "test-token" } })
+  for (const id of LIVE_MODELS) {
+    assert.equal(staticModels[id]?.rate, RATE_MAP[id], `static config missing rate for ${id}`)
+    assert.equal(dynamic[id]?.rate, RATE_MAP[id], `dynamic catalog missing rate for ${id}`)
+  }
+  // A fabricated 0 reads as "free" to the host, so an unknown id must stay silent.
+  const unknown = modelEntry("someone/NotMeasured-999B")
+  assert.ok(!("rate" in unknown), "an unmeasured model must not declare rate")
+  assert.ok(!("free" in unknown), "an unmeasured model must not declare free")
+  assert.ok(Number.isFinite(dynamic[DEFAULT_MODEL].rate))
+})
+
+test("the models tool reports the same rate the picker badge shows", async () => {
+  const { RATE_MAP, resetCatalogCache } = __test
+  resetCatalogCache()
+  const p = await pluginFactory({})
+  const r = await p.tool.modelscope_models.execute({}, {})
+  assert.ok(Array.isArray(r.models) && r.models.length > 0)
+  for (const m of r.models) {
+    if (!Number.isFinite(RATE_MAP[m.id])) continue
+    assert.equal(m.rate, RATE_MAP[m.id], `${m.id} tool rate disagrees with the map`)
+    assert.equal(m.magicube_per_call, RATE_MAP[m.id])
+  }
+})
+
 // A real loopback server, not a fetch stub: both defects lived in undici's own
 // error shapes ("fetch failed" / an HTML error page), which a stub cannot produce.
 test("site outages and login bounces are named, not disguised as parser faults", async () => {

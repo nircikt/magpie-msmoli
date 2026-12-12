@@ -1,4 +1,4 @@
-// ModelScope Magicube companion for magpie — v0.3.19
+// ModelScope Magicube companion for magpie — v0.3.20
 // Model calls (official OpenAI-compatible API), usage card, daily sign-in and
 // like tasks. All write actions are the account-holder's own: the plugin only
 // performs what a logged-in user does on the site (daily login, starring
@@ -15,7 +15,7 @@ const PROVIDER_NAME = "ModelScope 魔粒"
 const API_BASE = "https://api-inference.model\u0073cope.cn/v1"
 const API_ORIGIN = new URL(API_BASE).origin
 const SITES = ["https://model\u0073cope.cn", "https://model\u0073cope.ai"]
-const UA = "modelscope/0.3.19 (+https://model\u0073cope.cn)"
+const UA = "modelscope/0.3.20 (+https://model\u0073cope.cn)"
 const MAX_BODY = 256 * 1024
 const REQUEST_TIMEOUT_MS = 10_000
 const DEFAULT_MODEL = "Qwen/Qwen3.5-35B-A3B"
@@ -100,6 +100,35 @@ const CONTEXT_MAP = {
   "XingChen-AGI/Xing4.1-Preview": 1048576,
   "ZhipuAI/GLM-5.2": 1048576,
   "ZhipuAI/GLM-4.7-Flash": 202752,
+}
+
+// Per-call 魔粒 cost, read 2026-12-12 from the vendor's own provider list:
+//   GET /api/v1/inference/list_model_providers?ModelId=<id>
+//     → Data.Providers[Name=="ModelScope"].{CostTier, EstimatedMagicGrainCost}
+// That is the number the model page renders as 「调用消耗 N魔粒/次」. The official
+// docs define three tiers (轻量 0.5 / 主流 1 / 旗舰 2 魔粒/次) and this account's
+// ledger confirms them: model_tier "standard" 98魔粒/98次 = 1, "ultra" 48/24 = 2.
+// Used as `rate`: 1 魔粒 (主流) is the 1× baseline, so the raw cost IS the multiplier.
+// Ids absent here keep `rate` undeclared — never 0, which the host reads as free.
+const RATE_MAP = {
+  "deepseek-ai/DeepSeek-V4-Pro-0813": 2, // ultra
+  "deepseek-ai/DeepSeek-V4.1-Flash-1017": 2, // ultra
+  "MiniMax/MiniMax-M1-80k": 1, // standard
+  "mistralai/Mistral-Large-Instruct-2407": 1, // standard
+  "opencompass/CompassJudger-1-32B-Instruct": 1, // standard
+  "Qwen/Qwen3.5-122B-A10B": 1, // standard
+  "Qwen/Qwen3.5-27B": 1, // standard
+  "Qwen/Qwen3.5-35B-A3B": 1, // standard
+  "Qwen/Qwen3.5-397B-A17B": 2, // ultra
+  "Qwen/Qwen3.8-27B": 1, // standard
+  "Qwen/Qwen3.8-Flash-Next": 1, // standard
+  "Qwen/Qwen4-35B-A3B": 1, // standard
+  "Shanghai_AI_Laboratory/Intern-S2-Preview": 1, // standard
+  "XGenerationLab/XiYanSQL-QwenCoder-32B-2412": 1, // standard
+  "XGenerationLab/XiYanSQL-QwenCoder-32B-2504": 1, // standard
+  "XingChen-AGI/Xing4.1-Preview": 1, // standard
+  "ZhipuAI/GLM-5.2": 2, // ultra
+  "ZhipuAI/GLM-4.7-Flash": 1, // standard
 }
 
 // Default like targets: models confirmed live on ModelScope API-Inference
@@ -562,9 +591,14 @@ async function requestJson(site, jar, path, { method = "GET", body, fetchImpl = 
 // ── Model catalog ──────────────────────────────────────────────────────
 function modelEntry(id, name = id) {
   const reasoning = REASONING_MODELS.has(id)
+  const rate = RATE_MAP[id]
+  // Without `rate` the picker draws no multiplier badge at all. Declare it only
+  // when the vendor published a cost: a fabricated 0 would read as free.
+  const billing = Number.isFinite(rate) ? { rate, free: false } : {}
   return {
     id,
     name,
+    ...billing,
     api: { id, url: "", npm: "@ai-sdk/openai-compatible" },
     status: "active",
     variants: {},
@@ -1604,6 +1638,8 @@ async function MsmoliPlusPlugin(input = {}) {
             models: Object.values(catalog).map((m) => ({
               id: m.id, context: m.limit?.context || 0,
               reasoning: !!m.capabilities?.reasoning, toolcall: !!m.capabilities?.toolcall,
+              // Same source as the picker badge; omitted when the vendor never published one.
+              ...(Number.isFinite(m.rate) ? { rate: m.rate, magicube_per_call: m.rate } : {}),
             })),
           }
         },
@@ -1637,6 +1673,6 @@ export const __test = {
   confirmSpentToken,
   idleWatchSSE, idleWatchBody, withAccountLock, readStoredToken, readStoredAuth, nameFromInfo, readUserName, readSiteData, mergeSignals,
   PROVIDER_ID, API_BASE, DEFAULT_MODEL, DEFAULT_LIKE_MODELS, LIVE_MODELS, LIVE_MODEL_SET,
-  REASONING_MODELS, CONTEXT_MAP, DUPLICATE_CODE, FELL_BACK, starredFile, TTFB_MS, SSE_IDLE_MS,
+  REASONING_MODELS, CONTEXT_MAP, RATE_MAP, DUPLICATE_CODE, FELL_BACK, starredFile, TTFB_MS, SSE_IDLE_MS,
 }
 export default MsmoliPlusPlugin
