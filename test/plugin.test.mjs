@@ -2463,6 +2463,42 @@ test("a padded stored key still persists a rotation, same as a clean one", async
   assert.deepEqual(await run(NEW + "\n"), [], "a key that already is the candidate is not a rotation")
 })
 
+// The issuing site answered 200 with a success envelope, so it accepted the
+// session; a missing balance field is a shape surprise, not a refusal. Counting
+// it as one discarded a live rotation alongside the foreign site's routine 401.
+test("a 200 success envelope without a balance still keeps the rotation", async () => {
+  const OLD = "ms-" + "x3-original", NEW = "ms-" + "x3-rotated"
+  const CN = "https://model\u0073cope.cn", AI = "https://model\u0073cope.ai"
+  const j = (b, s = 200, h = {}) => new Response(JSON.stringify(b), { status: s, headers: { "content-type": "application/json", ...h } })
+  const tokOf = (i) => (/m_session_id=([^;]+)/.exec(String(i?.headers?.Cookie ?? "")) || [])[1] || ""
+  const run = async (home) => {
+    const saved = []
+    const p = await pluginFactory({ client: { auth: { set: async (a) => saved.push(a.key) } }, magpie: { option: () => 0 } })
+    const orig = globalThis.fetch
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url)
+      if (u.startsWith(AI)) return j({ Code: "10010101003", Message: "user not logged in" }, 401)
+      if (u.includes("/login/info")) return j({ success: true }, 200, { "Set-Cookie": `m_session_id=${NEW}; Path=/` })
+      if (u.includes("/balance")) return tokOf(init) === NEW ? home() : j({ Code: "10010101003" }, 401)
+      return j({ success: true, data: {} })
+    }
+    try { await p.auth.checkin(async () => ({ type: "api", key: OLD })); return saved } finally { globalThis.fetch = orig }
+  }
+  assert.deepEqual(await run(() => j({ success: true, data: {} })), [NEW], "200 success without available_balance is not a refusal")
+  assert.deepEqual(await run(() => j({ success: false, Message: "busy" })), [NEW], "business noise is not a refusal")
+  assert.deepEqual(await run(() => j({ Message: "csrf token expired" }, 403)), [NEW], "risk control is not a refusal")
+  assert.deepEqual(await run(() => j({ Message: "boom" }, 500)), [NEW], "5xx is not a refusal")
+  for (const [label, answer] of [
+    ["201 created", () => j({ success: true }, 201)],
+    ["204 no content", () => new Response(null, { status: 204 })],
+    ["400 bad request", () => j({ Message: "bad request" }, 400)],
+    ["404 not found", () => j({ Message: "not found" }, 404)],
+  ]) assert.deepEqual(await run(answer), [NEW], `${label} is not a credential refusal`)
+  // A real refusal on the issuing site plus the foreign one is still proof.
+  assert.deepEqual(await run(() => j({ Code: "10010101003", Message: "user not logged in" })), [], "auth refusal drops it")
+  assert.deepEqual(await run(() => j({ Code: "10010101003" }, 401)), [], "401 drops it")
+})
+
 // The picker draws its multiplier badge from `rate`; omitting it draws nothing.
 test("every live model declares the vendor's per-call magicube cost as its rate", async () => {
   const { LIVE_MODELS, RATE_MAP, modelEntry } = __test

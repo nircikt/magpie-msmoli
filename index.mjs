@@ -1,4 +1,4 @@
-// ModelScope Magicube companion for magpie — v0.3.22
+// ModelScope Magicube companion for magpie — v0.3.23
 // Model calls (official OpenAI-compatible API), usage card, daily sign-in and
 // like tasks. All write actions are the account-holder's own: the plugin only
 // performs what a logged-in user does on the site (daily login, starring
@@ -15,7 +15,7 @@ const PROVIDER_NAME = "ModelScope 魔粒"
 const API_BASE = "https://api-inference.model\u0073cope.cn/v1"
 const API_ORIGIN = new URL(API_BASE).origin
 const SITES = ["https://model\u0073cope.cn", "https://model\u0073cope.ai"]
-const UA = "modelscope/0.3.22 (+https://model\u0073cope.cn)"
+const UA = "modelscope/0.3.23 (+https://model\u0073cope.cn)"
 const MAX_BODY = 256 * 1024
 const REQUEST_TIMEOUT_MS = 10_000
 const DEFAULT_MODEL = "Qwen/Qwen3.5-35B-A3B"
@@ -1301,7 +1301,15 @@ async function MsmoliPlusPlugin(input = {}) {
             const authRefusal = unauthorizedOf({ response, body })
               || /InvalidAuthentication/i.test(String(body?.Code ?? body?.code ?? ""))
             const transient = response.status >= 500 || response.status === 429 || response.status === 408 || response.status === 403
-            if (!transient && (response.status !== 200 || okEnvelope(body) || authRefusal)) definitive++
+            // Only an actual refusal rejects the token. Success statuses
+            // (including an empty 204), shape surprises (400/404) and business
+            // noise are answers about the endpoint, not about the credential.
+            // Anything non-auth is inconclusive here, exactly as in the two
+            // sibling guards: a single foreign-site routine 401 plus a
+            // shape surprise on the issuing site must not discard a live
+            // rotation and sign the account out on the next read.
+            const refused = authRefusal
+            if (!transient && refused) definitive++
           } catch (error) {
             if (signal?.aborted || isAbort(error)) return false
             // Transport failure: inconclusive. The Set-Cookie that produced this

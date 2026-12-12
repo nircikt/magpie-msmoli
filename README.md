@@ -68,6 +68,8 @@ node scripts/check.mjs             # 交付自检（契约/manifest/源码卫生
 
 ## 变更记录
 
+- **0.3.23**：凭据闸的第三处口径错误，同链收口。`persistRotation` 的 per-site 谓词原本是 `response.status !== 200 || okEnvelope(body) || authRefusal`：`okEnvelope` 为真（站点已接受会话）反而**增加拒绝计数**；改成 `status !== 200` 后仍把 201/204/400/404 当成凭据拒绝。而两道姊妹闸（`readSiteData` 的 `unauthorizedOf`、`confirmSpentToken` 的 `unauthorizedOf || InvalidAuthentication`）只认真正的认证拒绝；三处对同一回答给三种结论。单站账号的本站给出形状性回答、外站例行 401，于是 `definitive === SITES.length` → 丢活轮换 → 下次读把账号判 `expired`。现在统一为 `authRefusal`（401/`10010101003`/`user not logged in`/`InvalidAuthentication`），5xx/429/408/403 与 200 信封噪声全部 inconclusive。实测七种本站回答：只有 401 / 200 认证拒绝码丢弃轮换，其余六种（含 200 缺余额、业务信封、403、500、201、204、400、404）全部保留。新增测试覆盖十种回答，变异 M24/M25/M26 **3/3 KILLED**。160 项测试全绿，38 项自检全绿。
+
 - **0.3.22**：0.3.21 的跨账号闸只堵了一半。`spent` 仍由「**任一站**拒绝」得出，于是本站回答 5xx / 风控 403 / 200 业务信封（代码自己在别处定性为 inconclusive）时，外站那道例行 401 单独就把旧令牌判成「已花费」，`auth.set` 照样把账号 A 的凭据覆盖成未经任何站点证明归属 A 的 candidate。改为 `refusals === SITES.length`：**每站都终局拒绝**才算已花费，与 `rejectedAll` 同口径；任一站仍认旧令牌则立即 `return false`。实测五种本站回答（200 ok / 500 / 403 / 业务信封 / 401）只有 401 放行。新增测试覆盖五种回答，变异 M21/M23 KILLED；M22（早退 `return false` 改 `continue`）为等价变异——继续循环后 `refusals` 达不到 2，结果同真。159 项测试全绿，38 项自检全绿。
 
 - **0.3.21**：修两处凭据闸门口径错误。①`confirmSpentToken` 把**外站例行 401** 当成「旧令牌已花费」——单站账号必然被外站拒绝，于是跨账号写回闸对**所有真实账号恒为真空**，即使本站刚以 200 证明旧令牌仍活也照样覆盖。改为 `spent && !okSeen`：任一站仍认旧令牌即否定换号，与姊妹逻辑 `rejectedAll`（每站都终局拒绝才算死）口径统一。②`persistRotation` 拿**原始** `auth.key` 与**已 trim** 的 `expected` 比较——带尾随空白的合法凭据永远写不回轮换，旧值失效后下次 usage 误判 `expired` 把健康账号登出。改为比较 trim 后的凭据本身（空白差异不是换账号）。新增 2 项测试，变异 M17/M18/M19 KILLED；M20（早退分支改用原始 key）为等价变异，调用点已先过滤 `jar.token !== token`，该分支在可达路径上进不去。另把自检的倍率门从「值属于 {0.5,1,2}」强化为与厂商存证逐条比对。159 项测试全绿，38 项自检全绿。
