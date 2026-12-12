@@ -506,7 +506,12 @@ async function requestJson(site, jar, path, { method = "GET", body, fetchImpl = 
   // Cap on the WIRE, not after buffering: a chunked body with no Content-Length
   // must be cancelled the moment it exceeds MAX_BODY, not fully read into heap.
   let text
-  if (typeof response.body?.getReader === "function") {
+  if (response.body === null) {
+    // A legal WHATWG Response with no payload (204/304/HEAD, or an explicit
+    // `new Response(null)`). Null is the spec's "no body", not a non-WHATWG
+    // stub: there is nothing to read and nothing to cap.
+    text = ""
+  } else if (typeof response.body?.getReader === "function") {
     const reader = response.body.getReader()
     const dec = new TextDecoder()
     let bytes = 0
@@ -929,6 +934,10 @@ async function likeCandidates(opts, starred, fetchImpl) {
 }
 
 async function runTasks(site, jar, opts, fetchImpl) {
+  // An already-cancelled call must not touch the wire at all. login/info is a
+  // WRITE that records the daily grant, so firing it after the host dismissed
+  // the card spends the reward on a run whose result nobody will ever read.
+  if (opts.signal?.aborted) return { outcome: "failed", message: "每日任务已被取消" }
   const parts = []
   const startToken = jar.token
   const newly = []

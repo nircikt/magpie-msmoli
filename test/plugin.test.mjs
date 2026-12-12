@@ -543,6 +543,9 @@ test("usage exposes a checkin card action only when cardActions is enabled, and 
     assert.ok(Array.isArray(u.actions) && u.actions[0].id === "checkin")
     const act = await on.auth.action(getAuth, null, { id: "checkin" })
     assert.ok(typeof act.message === "string" && act.message.length > 0)
+    // A non-empty string alone also passes for "登录态失效"/"站点暂时不可用":
+    // pin that this healthy mock actually produced a success report.
+    assert.ok(!/失败|不可用|失效|取消/.test(act.message), act.message)
     const off = await pluginFactory({ magpie: { cardActions: false } })
     const u2 = await off.auth.usage(getAuth)
     assert.equal(u2.actions, undefined)
@@ -665,6 +668,7 @@ test("modelscope_checkin tool runs the sign-in core and threads abort", async ()
     const plugin = await pluginFactory({ magpie: { option: (_p, k) => (k === "auto_likes" ? 1 : null) } })
     const r = await plugin.tool.modelscope_checkin.execute({}, {})
     assert.ok(typeof r.message === "string" && r.message.length > 0)
+    assert.ok(!/失败|不可用|失效|取消/.test(r.message), r.message)
     // an already-aborted signal must surface as a failure, not a hang
     const ctrl = new AbortController(); ctrl.abort()
     await assert.rejects(() => plugin.tool.modelscope_status.execute({}, { abort: ctrl.signal }))
@@ -1858,7 +1862,7 @@ test("checkin and action answer the contract when the hop cap is hit", async () 
   assert.equal(c.outcome, "failed")
   assert.ok(typeof c.message === "string" && c.message.length > 0)
   const a = await plugin.auth.action(getAuth, null, { id: "checkin" })
-  assert.ok(typeof a.message === "string" && a.message.length > 0)
+  assert.match(a.message, /连续轮换/, "the hop cap must name its own failure, not just any text")
 })
 
 test("an explicit csrf deletion clears the jar; a live empty cookie is kept", () => {
@@ -2106,7 +2110,11 @@ test("the card action honours the host abort instead of liking in the background
   process.env.MODELSCOPE_AUTH_FILE = authFile
   const orig = globalThis.fetch
   let puts = 0
+  let logins = 0
+  let total = 0
   globalThis.fetch = async (url, init = {}) => {
+    total++
+    if (url.endsWith("/login/info")) logins++
     if (url.includes("/earn/rules")) return r8json({ success: true, data: [{ rule_key: "interaction_like", today_remain: 10, today_used: 0, amount: 2 }] })
     if (url.includes("/stars") && init?.method === "PUT") { puts++; return r8json({ Code: 200, Success: true }) }
     if (url.includes("/dolphin/models")) return r8json({ Success: true, Data: { Model: { Models: [{ Path: "o", Name: "Qwen/Qwen3.8-27B" }] } } })
@@ -2118,6 +2126,10 @@ test("the card action honours the host abort instead of liking in the background
     ctrl.abort()
     await plugin.auth.action(async () => ({ type: "api", key: "ms-" + "r10-action-token" }), null, { id: "checkin", signal: ctrl.signal })
     assert.equal(puts, 0, "a dismissed card must not keep starring models")
+    // Counting only PUTs hid the real leak: login/info is a WRITE that records
+    // the daily grant, and it used to fire before the first abort check.
+    assert.equal(logins, 0, "a dismissed card must not spend the daily login grant")
+    assert.equal(total, 0, "an already-cancelled call must not touch the wire at all")
     await plugin.auth.action(async () => ({ type: "api", key: "ms-" + "r10-action-token" }), null, { id: "checkin" })
     assert.ok(puts > 0, "without an abort the action still does its work")
   } finally {
@@ -2318,6 +2330,20 @@ test("cookie deletion and model-id encoding are pinned at the unit level", () =>
   // means the integration path can never feed it a character that changes.
   assert.notEqual(R10.modelPath("org/a b"), "org/a b")
   assert.equal(R10.validModelId("org/a b"), false)
+})
+
+test("a legal empty body is read as empty, not refused as an unsupported stream", async () => {
+  for (const status of [200, 204, 304]) {
+    const fetchImpl = async () => new Response(null, { status })
+    const r = await R10.requestJson(SITE, R10.cookieJarFrom(R9_TOKEN), "/openapi/v1/magicubes/balance", { fetchImpl })
+    assert.deepEqual(r.body, {}, `status ${status} with no payload must parse as an empty envelope`)
+    assert.equal(r.response.status, status)
+  }
+  // A non-WHATWG stub (no body at all) is still refused: it cannot honour the cap.
+  await assert.rejects(
+    () => R10.requestJson(SITE, R10.cookieJarFrom(R9_TOKEN), "/openapi/v1/magicubes/balance", { fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers() }) }),
+    /不支持的响应流/,
+  )
 })
 
 test("cleanup temp state dir", () => {
