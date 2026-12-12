@@ -2408,28 +2408,32 @@ test("a cancelled task also drops the like pool", async () => {
   } finally { globalThis.fetch = orig; R10.resetCatalogCache() }
 })
 
-// A single-site account is ALWAYS refused by the foreign site. Counting that
-// routine 401 as "old token spent" made the cross-account guard vacuous.
-test("a foreign site's routine 401 does not prove the old token was spent", async () => {
+// A single-site account is ALWAYS refused by the foreign site. Only when every
+// site refuses the old token is the swap proven; anything inconclusive (5xx,
+// risk 403, a business envelope) must leave the guard shut.
+test("a foreign site's routine 401 alone never proves the old token was spent", async () => {
   const OLD = "ms-" + "x1-old-alive", NEW = "ms-" + "x1-new-other"
   const CN = "https://model\u0073cope.cn", AI = "https://model\u0073cope.ai"
   const j = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { "content-type": "application/json" } })
-  const siteAware = async (url, init = {}) => {
-    const t = (/m_session_id=([^;]+)/.exec(String(init?.headers?.Cookie ?? "")) || [])[1] || ""
-    if (String(url).startsWith(AI)) return j({ Code: "10010101003", Message: "user not logged in" }, 401)
-    if (String(url).includes("/balance")) {
-      return (t === OLD || t === NEW) ? j({ success: true, data: { available_balance: 1 } }) : j({ Code: "10010101003" }, 401)
-    }
-    return j({ success: true, data: {} })
+  const probe = (home) => async (url) =>
+    String(url).startsWith(AI) ? j({ Code: "10010101003", Message: "user not logged in" }, 401) : home()
+  const answers = {
+    "home still authenticates OLD": () => j({ success: true, data: { available_balance: 1 } }),
+    "home 5xx backend fault": () => j({ Message: "backend error" }, 500),
+    "home 403 risk": () => j({ Message: "csrf token expired" }, 403),
+    "home business envelope": () => j({ success: false, Message: "busy" }),
   }
-  // The home site still authenticates OLD, so no account swap is proven.
-  const proof = await __test.requestJson(CN, __test.cookieJarFrom(OLD), "/openapi/v1/magicubes/balance", { fetchImpl: siteAware, allowSession: false })
+  for (const [label, home] of Object.entries(answers)) {
+    assert.equal(await __test.confirmSpentToken(OLD, NEW, probe(home)), false,
+      `${label}: the foreign 401 alone is routine, so no swap is proven`)
+  }
+  // The home site's own refusal plus the foreign one is proof, so the guard
+  // keeps its real teeth.
+  const dead = () => j({ Code: "10010101003", Message: "user not logged in" }, 401)
+  assert.equal(await __test.confirmSpentToken(OLD, NEW, probe(dead)), true, "every site refuses: spent")
+  // A site that authenticates OLD disproves the swap even when the other refuses.
+  const proof = await __test.requestJson(CN, __test.cookieJarFrom(OLD), "/openapi/v1/magicubes/balance", { fetchImpl: probe(answers["home still authenticates OLD"]), allowSession: false })
   assert.equal(proof.response.status, 200)
-  assert.equal(await __test.confirmSpentToken(OLD, NEW, siteAware), false,
-    "one live site disproves the swap; the foreign 401 is routine")
-  // Both sites refusing it is still proof, so the guard keeps its real teeth.
-  const bothRefuse = async () => j({ Code: "10010101003", Message: "user not logged in" }, 401)
-  assert.equal(await __test.confirmSpentToken(OLD, NEW, bothRefuse), true)
 })
 
 // tokenOf trims, so `expected` is trimmed while the record may carry padding.

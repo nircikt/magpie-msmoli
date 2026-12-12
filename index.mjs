@@ -1,4 +1,4 @@
-// ModelScope Magicube companion for magpie — v0.3.21
+// ModelScope Magicube companion for magpie — v0.3.22
 // Model calls (official OpenAI-compatible API), usage card, daily sign-in and
 // like tasks. All write actions are the account-holder's own: the plugin only
 // performs what a logged-in user does on the site (daily login, starring
@@ -15,7 +15,7 @@ const PROVIDER_NAME = "ModelScope 魔粒"
 const API_BASE = "https://api-inference.model\u0073cope.cn/v1"
 const API_ORIGIN = new URL(API_BASE).origin
 const SITES = ["https://model\u0073cope.cn", "https://model\u0073cope.ai"]
-const UA = "modelscope/0.3.21 (+https://model\u0073cope.cn)"
+const UA = "modelscope/0.3.22 (+https://model\u0073cope.cn)"
 const MAX_BODY = 256 * 1024
 const REQUEST_TIMEOUT_MS = 10_000
 const DEFAULT_MODEL = "Qwen/Qwen3.5-35B-A3B"
@@ -323,13 +323,14 @@ function duplicateOf(body) {
 // both tokens identically is unknown, not proof of an account swap.
 async function confirmSpentToken(expected, candidate, fetchImpl, signal = null) {
   if (!expected || !candidate || expected === candidate) return false
-  let spent = false
-  // A single-site account is refused by the FOREIGN site as a matter of course
-  // (see readSiteData: .cn for a .ai account and vice versa). Counting that
-  // routine 401 as "the old token is spent" made this guard vacuous for every
-  // real account. One site still authenticating the old token disproves the
-  // swap, exactly as rejectedAll requires every site to refuse before "dead".
-  let okSeen = false
+  // One routine 401 from the foreign site is not evidence: for a single-site
+  // account that site refuses every token as a matter of course (see
+  // readSiteData). Only when EVERY site definitively refuses the token the host
+  // still holds is the swap proven — the same standard rejectedAll applies
+  // before calling a token dead. An inconclusive answer (5xx, risk 403, a
+  // business envelope, a transport blip) is not a refusal and never counts,
+  // and a site that authenticates the token disproves the swap outright.
+  let refusals = 0
   for (const site of SITES) {
     if (signal?.aborted) return false
     const jar = cookieJarFrom(expected)
@@ -339,20 +340,19 @@ async function confirmSpentToken(expected, candidate, fetchImpl, signal = null) 
       const body = current.body
       const refusal = unauthorizedOf(current)
         || /InvalidAuthentication/i.test(String(body?.Code ?? body?.code ?? ""))
-      if (refusal) { spent = true; continue }
+      if (refusal) { refusals++; continue }
       if (current.response.ok && okEnvelope(body)) {
         // A fetch stub that answers every token identically (or a proxy that
         // silently rewrites the session) cannot prove the candidate belongs to
-        // another account. Treat it as unknown rather than a false positive.
-        okSeen = true
-        continue
+        // another account: one live site is enough to keep the guard shut.
+        return false
       }
     } catch (error) {
       if (signal?.aborted || isAbort(error)) return false
       continue
     }
   }
-  return spent && !okSeen
+  return refusals === SITES.length
 }
 
 // ── Persisted starred set ────────────────────────────────────────────────

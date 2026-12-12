@@ -68,6 +68,8 @@ node scripts/check.mjs             # 交付自检（契约/manifest/源码卫生
 
 ## 变更记录
 
+- **0.3.22**：0.3.21 的跨账号闸只堵了一半。`spent` 仍由「**任一站**拒绝」得出，于是本站回答 5xx / 风控 403 / 200 业务信封（代码自己在别处定性为 inconclusive）时，外站那道例行 401 单独就把旧令牌判成「已花费」，`auth.set` 照样把账号 A 的凭据覆盖成未经任何站点证明归属 A 的 candidate。改为 `refusals === SITES.length`：**每站都终局拒绝**才算已花费，与 `rejectedAll` 同口径；任一站仍认旧令牌则立即 `return false`。实测五种本站回答（200 ok / 500 / 403 / 业务信封 / 401）只有 401 放行。新增测试覆盖五种回答，变异 M21/M23 KILLED；M22（早退 `return false` 改 `continue`）为等价变异——继续循环后 `refusals` 达不到 2，结果同真。159 项测试全绿，38 项自检全绿。
+
 - **0.3.21**：修两处凭据闸门口径错误。①`confirmSpentToken` 把**外站例行 401** 当成「旧令牌已花费」——单站账号必然被外站拒绝，于是跨账号写回闸对**所有真实账号恒为真空**，即使本站刚以 200 证明旧令牌仍活也照样覆盖。改为 `spent && !okSeen`：任一站仍认旧令牌即否定换号，与姊妹逻辑 `rejectedAll`（每站都终局拒绝才算死）口径统一。②`persistRotation` 拿**原始** `auth.key` 与**已 trim** 的 `expected` 比较——带尾随空白的合法凭据永远写不回轮换，旧值失效后下次 usage 误判 `expired` 把健康账号登出。改为比较 trim 后的凭据本身（空白差异不是换账号）。新增 2 项测试，变异 M17/M18/M19 KILLED；M20（早退分支改用原始 key）为等价变异，调用点已先过滤 `jar.token !== token`，该分支在可达路径上进不去。另把自检的倍率门从「值属于 {0.5,1,2}」强化为与厂商存证逐条比对。159 项测试全绿，38 项自检全绿。
 
 - **0.3.20**：补上**模型倍率徽章**。此前 `modelEntry` 从不声明 `rate`，模型选择器因此不画倍率。现按厂商公布值逐模型声明：权威来源是 `GET /api/v1/inference/list_model_providers?ModelId=<id>` 的 `Data.Providers[Name=="ModelScope"].{CostTier, EstimatedMagicGrainCost}`（即模型页「调用消耗 N魔粒/次」），官方文档定义三档 轻量 0.5 / 主流 1 / 旗舰 2 魔粒/次，本账号流水实测吻合（standard 98魔粒/98次=1，ultra 48/24=2）。18 个模型全部实测：4 个 ultra=2×，14 个 standard=1×。`rate` 直接取每次魔粒数——主流 1 魔粒即 1× 基线。同时声明 `free:false`（都消耗魔粒）；**未实测的 id 一律不声明 `rate`**，绝不填 0（宿主把 0 读成免费）。`modelscope_models` 工具输出一并给出 `rate` / `magicube_per_call`。厂商原始应答存为 `test/fixtures/model-rates.json` 作独立 oracle，防止「值看着合理但档位错」蒙混过关。新增 3 项测试 + 2 项自检，4 条变异全部 KILLED。157 项测试全绿，38 项自检全绿。
