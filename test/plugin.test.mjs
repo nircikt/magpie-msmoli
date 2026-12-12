@@ -2346,6 +2346,68 @@ test("a legal empty body is read as empty, not refused as an unsupported stream"
   )
 })
 
+test("the like pool is dropped after every finished task run", async () => {
+  R10.resetCatalogCache()
+  const orig = globalThis.fetch
+  let dolphin = 0
+  let refuse = false
+  globalThis.fetch = async (url) => {
+    if (url.includes("/dolphin/models")) {
+      dolphin++
+      return r8json({ Success: true, Data: { Model: { Models: [{ Path: "o", Name: `m${dolphin}` }] } } })
+    }
+    if (refuse && url.endsWith("/login/info")) return r8json({ Code: "10010101003", Message: "user not logged in" }, 401)
+    if (url.includes("/earn/rules")) return r8json({ success: true, data: [{ rule_key: "interaction_like", today_remain: 0, today_used: 0, amount: 2 }] })
+    return r8json({ success: true, data: {} })
+  }
+  const getAuth = async () => ({ type: "api", key: "ms-" + "r13-pool-token" })
+  try {
+    const plugin = await pluginFactory({ magpie: { option: () => 0 } })
+    await R10.likePoolIds(globalThis.fetch)
+    const warm = dolphin
+    assert.ok(warm > 0, "the pool must have been read from the live catalog")
+    await R10.likePoolIds(globalThis.fetch)
+    assert.equal(dolphin, warm, "within one invocation the pool stays cached")
+
+    // A successful run drops it, even with auto_likes=0 (the pool was never used).
+    await plugin.auth.checkin(getAuth)
+    await R10.likePoolIds(globalThis.fetch)
+    assert.ok(dolphin > warm, "a finished task must drop the pool so the next run re-reads the catalog")
+
+    // A failed run drops it too: a stale pool must not survive a failed day.
+    const beforeFail = dolphin
+    refuse = true
+    const r = await plugin.auth.checkin(getAuth)
+    assert.equal(r.outcome, "failed")
+    refuse = false
+    await R10.likePoolIds(globalThis.fetch)
+    assert.ok(dolphin > beforeFail, "a failed task must drop the pool as well")
+  } finally { globalThis.fetch = orig; R10.resetCatalogCache() }
+})
+
+test("a cancelled task also drops the like pool", async () => {
+  R10.resetCatalogCache()
+  const orig = globalThis.fetch
+  let dolphin = 0
+  let logins = 0
+  globalThis.fetch = async (url) => {
+    if (url.endsWith("/login/info")) logins++
+    if (url.includes("/dolphin/models")) { dolphin++; return r8json({ Success: true, Data: { Model: { Models: [{ Path: "o", Name: `c${dolphin}` }] } } }) }
+    return r8json({ success: true, data: {} })
+  }
+  try {
+    const plugin = await pluginFactory({ magpie: { option: () => 0 } })
+    await R10.likePoolIds(globalThis.fetch)
+    const warm = dolphin
+    const ctrl = new AbortController(); ctrl.abort()
+    // auth.checkin takes no signal; the card action is the real cancel path.
+    await plugin.auth.action(async () => ({ type: "api", key: "ms-" + "r13-pool-cancel" }), null, { id: "checkin", signal: ctrl.signal })
+    assert.equal(logins, 0, "the run really was cancelled before touching the site")
+    await R10.likePoolIds(globalThis.fetch)
+    assert.ok(dolphin > warm, "cancellation is a finished run too: the pool must not survive it")
+  } finally { globalThis.fetch = orig; R10.resetCatalogCache() }
+})
+
 test("cleanup temp state dir", () => {
   rmSync(STATE_TMP, { recursive: true, force: true })
   assert.ok(true)
