@@ -1,4 +1,4 @@
-// ModelScope Magicube companion for magpie — v0.3.20
+// ModelScope Magicube companion for magpie — v0.3.21
 // Model calls (official OpenAI-compatible API), usage card, daily sign-in and
 // like tasks. All write actions are the account-holder's own: the plugin only
 // performs what a logged-in user does on the site (daily login, starring
@@ -15,7 +15,7 @@ const PROVIDER_NAME = "ModelScope 魔粒"
 const API_BASE = "https://api-inference.model\u0073cope.cn/v1"
 const API_ORIGIN = new URL(API_BASE).origin
 const SITES = ["https://model\u0073cope.cn", "https://model\u0073cope.ai"]
-const UA = "modelscope/0.3.20 (+https://model\u0073cope.cn)"
+const UA = "modelscope/0.3.21 (+https://model\u0073cope.cn)"
 const MAX_BODY = 256 * 1024
 const REQUEST_TIMEOUT_MS = 10_000
 const DEFAULT_MODEL = "Qwen/Qwen3.5-35B-A3B"
@@ -324,6 +324,12 @@ function duplicateOf(body) {
 async function confirmSpentToken(expected, candidate, fetchImpl, signal = null) {
   if (!expected || !candidate || expected === candidate) return false
   let spent = false
+  // A single-site account is refused by the FOREIGN site as a matter of course
+  // (see readSiteData: .cn for a .ai account and vice versa). Counting that
+  // routine 401 as "the old token is spent" made this guard vacuous for every
+  // real account. One site still authenticating the old token disproves the
+  // swap, exactly as rejectedAll requires every site to refuse before "dead".
+  let okSeen = false
   for (const site of SITES) {
     if (signal?.aborted) return false
     const jar = cookieJarFrom(expected)
@@ -338,6 +344,7 @@ async function confirmSpentToken(expected, candidate, fetchImpl, signal = null) 
         // A fetch stub that answers every token identically (or a proxy that
         // silently rewrites the session) cannot prove the candidate belongs to
         // another account. Treat it as unknown rather than a false positive.
+        okSeen = true
         continue
       }
     } catch (error) {
@@ -345,7 +352,7 @@ async function confirmSpentToken(expected, candidate, fetchImpl, signal = null) 
       continue
     }
   }
-  return spent
+  return spent && !okSeen
 }
 
 // ── Persisted starred set ────────────────────────────────────────────────
@@ -1329,8 +1336,13 @@ async function MsmoliPlusPlugin(input = {}) {
       if (signal?.aborted) return false
       const auth = await getAuth()
       if (signal?.aborted) return false
-      if (!auth || auth.type !== "api" || auth.key === candidate) return false
-      if (expected && auth.key !== expected) return false
+      // `expected` came through tokenOf, which trims. Comparing it against the
+      // raw record made a stored key with trailing whitespace unequal forever,
+      // so every rotation was dropped and the next read signed the account out.
+      // Whitespace is not an account switch; compare the credentials themselves.
+      const storedKey = typeof auth?.key === "string" ? auth.key.trim() : ""
+      if (!auth || auth.type !== "api" || storedKey === candidate) return false
+      if (expected && storedKey !== expected) return false
       if (signal?.aborted) return false
       await client.auth.set({ ...auth, key: candidate })
       return true

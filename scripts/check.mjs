@@ -40,8 +40,12 @@ ok("api base official origin", new URL(entry.api).origin === "https://api-infere
 ok("modalities + capabilities both shaped", !!entry.models[T.DEFAULT_MODEL].modalities && !!entry.models[T.DEFAULT_MODEL].capabilities)
 ok("reasoning declared for measured model", T.modelEntry("Qwen/Qwen4-35B-A3B").capabilities.reasoning === true)
 ok("no legacy apiId field", T.modelEntry(T.DEFAULT_MODEL).apiId === undefined)
-// Without `rate` the picker draws no multiplier badge; 0 would read as free.
-ok("every live model declares a published magicube rate", T.LIVE_MODELS.every((id) => [0.5, 1, 2].includes(entry.models[id]?.rate)))
+// Without `rate` the picker draws no multiplier badge; the host's rateOf keeps
+// only finite numbers > 0. Checking "is it one of 0.5/1/2" alone would let a
+// wrong-but-plausible tier pass, so compare against the recorded vendor answer.
+const rateEvidence = JSON.parse(readFileSync(path.join(root, "test/fixtures/model-rates.json"), "utf8")).models
+ok("every live model declares the vendor's recorded magicube rate", T.LIVE_MODELS.every((id) =>
+  entry.models[id]?.rate === rateEvidence[id]?.EstimatedMagicGrainCost && entry.models[id]?.rate > 0))
 ok("an unmeasured model declares no rate at all", T.modelEntry("someone/NotMeasured-999B").rate === undefined)
 
 console.log("loader truth:")

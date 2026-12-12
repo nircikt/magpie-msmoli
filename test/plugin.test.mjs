@@ -2408,6 +2408,57 @@ test("a cancelled task also drops the like pool", async () => {
   } finally { globalThis.fetch = orig; R10.resetCatalogCache() }
 })
 
+// A single-site account is ALWAYS refused by the foreign site. Counting that
+// routine 401 as "old token spent" made the cross-account guard vacuous.
+test("a foreign site's routine 401 does not prove the old token was spent", async () => {
+  const OLD = "ms-" + "x1-old-alive", NEW = "ms-" + "x1-new-other"
+  const CN = "https://model\u0073cope.cn", AI = "https://model\u0073cope.ai"
+  const j = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { "content-type": "application/json" } })
+  const siteAware = async (url, init = {}) => {
+    const t = (/m_session_id=([^;]+)/.exec(String(init?.headers?.Cookie ?? "")) || [])[1] || ""
+    if (String(url).startsWith(AI)) return j({ Code: "10010101003", Message: "user not logged in" }, 401)
+    if (String(url).includes("/balance")) {
+      return (t === OLD || t === NEW) ? j({ success: true, data: { available_balance: 1 } }) : j({ Code: "10010101003" }, 401)
+    }
+    return j({ success: true, data: {} })
+  }
+  // The home site still authenticates OLD, so no account swap is proven.
+  const proof = await __test.requestJson(CN, __test.cookieJarFrom(OLD), "/openapi/v1/magicubes/balance", { fetchImpl: siteAware, allowSession: false })
+  assert.equal(proof.response.status, 200)
+  assert.equal(await __test.confirmSpentToken(OLD, NEW, siteAware), false,
+    "one live site disproves the swap; the foreign 401 is routine")
+  // Both sites refusing it is still proof, so the guard keeps its real teeth.
+  const bothRefuse = async () => j({ Code: "10010101003", Message: "user not logged in" }, 401)
+  assert.equal(await __test.confirmSpentToken(OLD, NEW, bothRefuse), true)
+})
+
+// tokenOf trims, so `expected` is trimmed while the record may carry padding.
+test("a padded stored key still persists a rotation, same as a clean one", async () => {
+  const OLD = "ms-" + "x2-original-key", NEW = "ms-" + "x2-rotated-key"
+  const j = (b, s = 200, h = {}) => new Response(JSON.stringify(b), { status: s, headers: { "content-type": "application/json", ...h } })
+  const run = async (key) => {
+    const saved = []
+    const p = await pluginFactory({ client: { auth: { set: async (a) => saved.push(a.key) } }, magpie: { option: () => 0 } })
+    const orig = globalThis.fetch
+    globalThis.fetch = async (url) => {
+      const u = String(url)
+      if (u.includes("/login/info")) return j({ success: true }, 200, { "Set-Cookie": `m_session_id=${NEW}; Path=/` })
+      if (u.includes("/balance")) return j({ Message: "csrf token expired" }, 403)
+      return j({ success: true })
+    }
+    try {
+      const r = await p.auth.checkin(async () => ({ type: "api", key }))
+      assert.equal(r.outcome, "claimed")
+      return saved
+    } finally { globalThis.fetch = orig }
+  }
+  assert.deepEqual(await run(OLD), [NEW], "clean key persists")
+  assert.deepEqual(await run(OLD + "\n"), [NEW], "whitespace is not an account switch")
+  // Already holding the rotated credential (padded): nothing to persist, so no
+  // redundant write of the same token back over the record.
+  assert.deepEqual(await run(NEW + "\n"), [], "a key that already is the candidate is not a rotation")
+})
+
 // The picker draws its multiplier badge from `rate`; omitting it draws nothing.
 test("every live model declares the vendor's per-call magicube cost as its rate", async () => {
   const { LIVE_MODELS, RATE_MAP, modelEntry } = __test

@@ -68,6 +68,8 @@ node scripts/check.mjs             # 交付自检（契约/manifest/源码卫生
 
 ## 变更记录
 
+- **0.3.21**：修两处凭据闸门口径错误。①`confirmSpentToken` 把**外站例行 401** 当成「旧令牌已花费」——单站账号必然被外站拒绝，于是跨账号写回闸对**所有真实账号恒为真空**，即使本站刚以 200 证明旧令牌仍活也照样覆盖。改为 `spent && !okSeen`：任一站仍认旧令牌即否定换号，与姊妹逻辑 `rejectedAll`（每站都终局拒绝才算死）口径统一。②`persistRotation` 拿**原始** `auth.key` 与**已 trim** 的 `expected` 比较——带尾随空白的合法凭据永远写不回轮换，旧值失效后下次 usage 误判 `expired` 把健康账号登出。改为比较 trim 后的凭据本身（空白差异不是换账号）。新增 2 项测试，变异 M17/M18/M19 KILLED；M20（早退分支改用原始 key）为等价变异，调用点已先过滤 `jar.token !== token`，该分支在可达路径上进不去。另把自检的倍率门从「值属于 {0.5,1,2}」强化为与厂商存证逐条比对。159 项测试全绿，38 项自检全绿。
+
 - **0.3.20**：补上**模型倍率徽章**。此前 `modelEntry` 从不声明 `rate`，模型选择器因此不画倍率。现按厂商公布值逐模型声明：权威来源是 `GET /api/v1/inference/list_model_providers?ModelId=<id>` 的 `Data.Providers[Name=="ModelScope"].{CostTier, EstimatedMagicGrainCost}`（即模型页「调用消耗 N魔粒/次」），官方文档定义三档 轻量 0.5 / 主流 1 / 旗舰 2 魔粒/次，本账号流水实测吻合（standard 98魔粒/98次=1，ultra 48/24=2）。18 个模型全部实测：4 个 ultra=2×，14 个 standard=1×。`rate` 直接取每次魔粒数——主流 1 魔粒即 1× 基线。同时声明 `free:false`（都消耗魔粒）；**未实测的 id 一律不声明 `rate`**，绝不填 0（宿主把 0 读成免费）。`modelscope_models` 工具输出一并给出 `rate` / `magicube_per_call`。厂商原始应答存为 `test/fixtures/model-rates.json` 作独立 oracle，防止「值看着合理但档位错」蒙混过关。新增 3 项测试 + 2 项自检，4 条变异全部 KILLED。157 项测试全绿，38 项自检全绿。
 
 - **0.3.19**：修正确证的**错误诊断文案缺陷**（此前按低危保留，本轮收掉）。① 站点 5xx 返回 HTML 错误页时，JSON 解析失败被报成「ModelScope 返回了非 JSON 响应」，把站点故障说成解析器问题；现在非 2xx 直接报 `站点 HTTP 502，返回了非 JSON 内容`，2xx 带 HTML（验证码墙）仍报非 JSON 但附上状态码。② `redirect:"error"` 拒绝跟随时 undici 抛 `TypeError: fetch failed`（cause `unexpected redirect`），读者会去查网络故障，而实际是站点把请求弹去登录页；现在报 `站点重定向到别处（通常是登录跳转），已拒绝跟随`。只重写这一种 cause 形状，取消与真实网络故障保留原始 identity，上游取消判定不受影响。新增 2 项回归，用**真实 loopback HTTP 服务器**而非 fetch 桩（缺陷本身就在 undici 的错误形状里，桩造不出来），均经变异验证。154 项测试全绿，36 项自检全绿。
