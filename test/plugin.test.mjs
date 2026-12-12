@@ -7,10 +7,10 @@ const { tokenOf, okEnvelope, catalogFrom, todayCN, datePart, parseBeijingTime, s
 const SITE = "https://model\u0073cope.cn"
 
 test("accepts only a string API token with the expected prefix", () => {
-  assert.equal(tokenOf({ type: "api", key: "ms-abcDEF123" }), "ms-abcDEF123")
-  assert.equal(tokenOf({ type: "api", key: "  ms-token-value  " }), "ms-token-value")
-  assert.equal(tokenOf({ type: "oauth", key: "ms-token-value" }), "")
-  assert.equal(tokenOf({ type: "api", key: ["ms-token-value"] }), "")
+  assert.equal(tokenOf({ type: "api", key: "ms-" + "abcDEF123" }), "ms-" + "abcDEF123")
+  assert.equal(tokenOf({ type: "api", key: "  ms-" + "token-value  " }), "ms-" + "token-value")
+  assert.equal(tokenOf({ type: "oauth", key: "ms-" + "token-value" }), "")
+  assert.equal(tokenOf({ type: "api", key: ["ms-" + "token-value"] }), "")
   assert.equal(tokenOf({ type: "api", key: "not-a-token" }), "")
   assert.equal(tokenOf({ type: "api", key: "ms-bad\nvalue" }), "")
   // One shape everywhere: a key too short for the tools is not a chat key either.
@@ -68,19 +68,19 @@ test("parses deletion semantics out of Set-Cookie", () => {
 })
 
 test("cookie jar only rotates the session on a signed-in response", () => {
-  const jar = cookieJarFrom("ms-original-token")
-  const headers = { getSetCookie: () => ["m_session_id=ms-rotated-token; Path=/", "csrf_token=a%2Fb; Path=/"] }
+  const jar = cookieJarFrom("ms-" + "original-token")
+  const headers = { getSetCookie: () => ["m_session_id=ms-" + "rotated-token; Path=/", "csrf_token=a%2Fb; Path=/"] }
   assert.equal(jar.set(headers, { allowSession: false }), false)
-  assert.equal(jar.token, "ms-original-token")
+  assert.equal(jar.token, "ms-" + "original-token")
   assert.equal(jar.set(headers, { allowSession: true }), true)
-  assert.equal(jar.token, "ms-rotated-token")
+  assert.equal(jar.token, "ms-" + "rotated-token")
   assert.equal(jar.csrf(), "a/b")
   // a deleting cookie never replaces a working session
   jar.set({ getSetCookie: () => ["m_session_id=; Max-Age=0"] }, { allowSession: true })
-  assert.equal(jar.token, "ms-rotated-token")
+  assert.equal(jar.token, "ms-" + "rotated-token")
   // a malformed session value must not poison the run either
   jar.set({ getSetCookie: () => ["m_session_id=ms-x; Path=/"] }, { allowSession: true })
-  assert.equal(jar.token, "ms-rotated-token")
+  assert.equal(jar.token, "ms-" + "rotated-token")
 })
 
 test("summarizes ledger, rate limit and remaining task counters", () => {
@@ -160,7 +160,7 @@ function fakeSite(plan) {
 const json = (obj, status = 200, headers = {}) => new Response(JSON.stringify(obj), { status, headers })
 
 test("runTasks reports rewards from the site's counters, not from HTTP 200s", async () => {
-  const jar = cookieJarFrom("ms-test-token")
+  const jar = cookieJarFrom("ms-" + "test-token")
   const { fetchImpl, calls } = fakeSite({
     login: () => json({ success: true, data: {} }, 200, { "Set-Cookie": "csrf_token=x; Path=/" }),
     rules: (n) => n === 1
@@ -195,7 +195,7 @@ test("runTasks reports rewards from the site's counters, not from HTTP 200s", as
 })
 
 test("runTasks stops starring when the site says the session is gone", async () => {
-  const jar = cookieJarFrom("ms-test-token")
+  const jar = cookieJarFrom("ms-" + "test-token")
   const { fetchImpl, calls } = fakeSite({
     login: () => json({ success: true }),
     rules: () => json({ success: true, data: [{ rule_key: "interaction_like", today_used: 0, today_remain: 5 }] }),
@@ -207,7 +207,7 @@ test("runTasks stops starring when the site says the session is gone", async () 
 })
 
 test("runTasks reports an already-claimed day without inventing amounts", async () => {
-  const jar = cookieJarFrom("ms-test-token")
+  const jar = cookieJarFrom("ms-" + "test-token")
   const claimed = { rule_key: "daily_active", today_used: 1, today_remain: 0, today_earned_amount: 200, amount: 200 }
   const { fetchImpl } = fakeSite({
     login: () => json({ success: true }),
@@ -220,7 +220,7 @@ test("runTasks reports an already-claimed day without inventing amounts", async 
 })
 
 test("runTasks returns expired only for a real refusal", async () => {
-  const jar = cookieJarFrom("ms-test-token")
+  const jar = cookieJarFrom("ms-" + "test-token")
   const { fetchImpl } = fakeSite({
     login: () => json({ Code: 10010101003, Message: "user not logged in" }),
     rules: () => json({}),
@@ -232,7 +232,7 @@ test("runTasks returns expired only for a real refusal", async () => {
 })
 
 test("runTasks does not sign out on a 5xx from the login call", async () => {
-  const jar = cookieJarFrom("ms-test-token")
+  const jar = cookieJarFrom("ms-" + "test-token")
   const { fetchImpl } = fakeSite({ login: () => json({ success: false }, 502), rules: () => json({}), stars: () => json({}) })
   const result = await runTasks(SITE, jar, { input: {} }, fetchImpl)
   assert.equal(result.outcome, "failed")
@@ -279,16 +279,16 @@ test("checkin hands a rotated session to the host only after it proves itself", 
   const calls = []
   globalThis.fetch = async (url, init = {}) => {
     calls.push({ url, method: init.method || "GET" })
-    if (url.endsWith("/login/info")) return json({ success: true }, 200, { "Set-Cookie": "m_session_id=ms-rotated-token; Path=/" })
+    if (url.endsWith("/login/info")) return json({ success: true }, 200, { "Set-Cookie": "m_session_id=ms-" + "rotated-token; Path=/" })
     if (url.endsWith("/earn/rules")) return json({ success: true, data: [{ rule_key: "interaction_like", today_remain: 0 }] })
     if (url.endsWith("/balance")) return json({ success: true, data: { available_balance: 1 } })
     return json({ success: true })
   }
   try {
-    const result = await plugin.auth.checkin(async () => ({ type: "api", key: "ms-original-token" }))
+    const result = await plugin.auth.checkin(async () => ({ type: "api", key: "ms-" + "original-token" }))
     assert.equal(result.outcome, "claimed")
     assert.equal(saved.length, 1)
-    assert.equal(saved[0].key, "ms-rotated-token")
+    assert.equal(saved[0].key, "ms-" + "rotated-token")
     assert.ok(calls.some((c) => c.url.endsWith("/balance")), "rotation must be verified before writing back")
   } finally {
     globalThis.fetch = originalFetch
@@ -300,13 +300,13 @@ test("checkin never writes back a rotation that fails to authenticate", async ()
   const plugin = await pluginFactory({ client: { auth: { set: async (auth) => { saved.push(auth) } } } })
   const originalFetch = globalThis.fetch
   globalThis.fetch = async (url) => {
-    if (url.endsWith("/login/info")) return json({ success: true }, 200, { "Set-Cookie": "m_session_id=ms-bogus-token; Path=/" })
+    if (url.endsWith("/login/info")) return json({ success: true }, 200, { "Set-Cookie": "m_session_id=ms-" + "bogus-token; Path=/" })
     if (url.endsWith("/earn/rules")) return json({ success: true, data: [] })
     if (url.endsWith("/balance")) return json({ success: false, code: "InvalidAuthentication" }, 401)
     return json({ success: true })
   }
   try {
-    const result = await plugin.auth.checkin(async () => ({ type: "api", key: "ms-original-token" }))
+    const result = await plugin.auth.checkin(async () => ({ type: "api", key: "ms-" + "original-token" }))
     assert.equal(result.outcome, "claimed")
     assert.equal(saved.length, 0)
   } finally {
@@ -341,7 +341,7 @@ test("modelEntry declares reasoning only for measured reasoning models", () => {
 })
 
 test("runTasks skips already-starred targets, remembers them, and still counts fresh ones", async () => {
-  const jar = cookieJarFrom("ms-test-token")
+  const jar = cookieJarFrom("ms-" + "test-token")
   const starredCalls = []
   const fetchImpl = async (url, init = {}) => {
     if (url.endsWith("/api/v1/users/login/info")) return json({ success: true }, 200, { "Set-Cookie": "csrf_token=x; Path=/" })
@@ -361,13 +361,13 @@ test("runTasks skips already-starred targets, remembers them, and still counts f
   assert.match(result.message, /已收藏过/)
   // 3 rewards wanted: 1 duplicate skipped + 3 fresh successes = 4 PUTs
   assert.equal(starredCalls.length, 4)
-  const remembered = readStarred("ms-test-token")
+  const remembered = readStarred("ms-" + "test-token")
   for (const id of starredCalls) assert.ok(remembered.has(id), `remembered ${id}`)
 })
 
 test("likeCandidates excludes previously starred models", async () => {
-  markStarred("ms-pool-token", ["Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.8-27B"])
-  const starred = readStarred("ms-pool-token")
+  markStarred("ms-" + "pool-token", ["Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.8-27B"])
+  const starred = readStarred("ms-" + "pool-token")
   const fetchImpl = async () => json({ data: [] })
   const pool = await likeCandidates({ input: {} }, starred, fetchImpl)
   assert.ok(!pool.includes("Qwen/Qwen3.5-35B-A3B"))
@@ -381,7 +381,7 @@ test("provider.models marks fellBack and returns the full live set when the cata
   const originalFetch = globalThis.fetch
   globalThis.fetch = async () => { throw new Error("network down") }
   try {
-    const models = await plugin.provider.models(null, { auth: { type: "api", key: "ms-test-token" } })
+    const models = await plugin.provider.models(null, { auth: { type: "api", key: "ms-" + "test-token" } })
     assert.equal(models[FELL_BACK], true)
     assert.ok(Object.keys(models).length >= __test.LIVE_MODELS.length - 1)
     assert.ok(models["Qwen/Qwen3.5-35B-A3B"])
@@ -393,7 +393,7 @@ test("provider.models marks fellBack and returns the full live set when the cata
 
 test("loader.fetch adds Retry-After to a 429 that lacks one, and keeps an existing one", async () => {
   const plugin = await pluginFactory({})
-  const hook = await plugin.auth.loader(async () => ({ type: "api", key: "ms-test-token" }))
+  const hook = await plugin.auth.loader(async () => ({ type: "api", key: "ms-" + "test-token" }))
   const originalFetch = globalThis.fetch
   globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: "insufficient balance" } }), { status: 429, headers: { "Content-Type": "application/json" } })
   try {
@@ -409,7 +409,7 @@ test("loader.fetch adds Retry-After to a 429 that lacks one, and keeps an existi
 })
 
 test("daily gain is attributed to this run when login triggers the grant (baseline before login)", async () => {
-  const jar = cookieJarFrom("ms-test-token")
+  const jar = cookieJarFrom("ms-" + "test-token")
   let rulesCalls = 0
   const fetchImpl = async (url) => {
     if (url.endsWith("/login/info")) return json({ success: true })
@@ -477,7 +477,7 @@ test("idleWatchSSE does not treat keepalive-only frames as progress", async () =
 
 test("loader.fetch returns 499 when the caller aborts", async () => {
   const plugin = await pluginFactory({})
-  const hook = await plugin.auth.loader(async () => ({ type: "api", key: "ms-test-token" }))
+  const hook = await plugin.auth.loader(async () => ({ type: "api", key: "ms-" + "test-token" }))
   const orig = globalThis.fetch
   globalThis.fetch = async (_i, init) => {
     if (init.signal?.aborted) throw new Error("aborted")
@@ -492,7 +492,7 @@ test("loader.fetch returns 499 when the caller aborts", async () => {
 
 test("loader.fetch wraps an SSE response with the idle watchdog", async () => {
   const plugin = await pluginFactory({})
-  const hook = await plugin.auth.loader(async () => ({ type: "api", key: "ms-test-token" }))
+  const hook = await plugin.auth.loader(async () => ({ type: "api", key: "ms-" + "test-token" }))
   const orig = globalThis.fetch
   globalThis.fetch = async () => new Response(streamFrom(["data: x\n\n"], { stallAfter: 0 }), { status: 200, headers: { "Content-Type": "text/event-stream" } })
   try {
@@ -512,7 +512,7 @@ test("withAccountLock serializes concurrent site work per account", async () => 
 })
 
 test("runTasks refreshes CSRF once on a 403 and retries the target", async () => {
-  const jar = cookieJarFrom("ms-test-token")
+  const jar = cookieJarFrom("ms-" + "test-token")
   let starCalls = 0, loginCalls = 0
   const fetchImpl = async (url) => {
     if (url.endsWith("/login/info")) { loginCalls++; return json({ success: true }, 200, { "Set-Cookie": "csrf_token=x; Path=/" }) }
@@ -537,7 +537,7 @@ test("usage exposes a checkin card action only when cardActions is enabled, and 
     return json({ success: true, data: {} })
   }
   try {
-    const getAuth = async () => ({ type: "api", key: "ms-test-token" })
+    const getAuth = async () => ({ type: "api", key: "ms-" + "test-token" })
     const on = await pluginFactory({ magpie: { cardActions: true } })
     const u = await on.auth.usage(getAuth)
     assert.ok(Array.isArray(u.actions) && u.actions[0].id === "checkin")
@@ -572,12 +572,12 @@ test("nameFromInfo extracts the account name defensively", () => {
 
 test("readStoredToken prefers the msmoli-plus account entry", () => {
   writeFileSync(AUTH_TMP, JSON.stringify({
-    "other-provider": { type: "api", key: "ms-other-key-999" },
-    "msmoli-plus": { type: "api", key: "ms-preferred-key-1" },
+    "other-provider": { type: "api", key: "ms-" + "other-key-999" },
+    "msmoli-plus": { type: "api", key: "ms-" + "preferred-key-1" },
   }), "utf8")
   const prev = process.env.MODELSCOPE_AUTH_FILE
   process.env.MODELSCOPE_AUTH_FILE = AUTH_TMP
-  try { assert.equal(readStoredToken(), "ms-preferred-key-1") }
+  try { assert.equal(readStoredToken(), "ms-" + "preferred-key-1") }
   finally { if (prev === undefined) delete process.env.MODELSCOPE_AUTH_FILE; else process.env.MODELSCOPE_AUTH_FILE = prev }
 })
 
@@ -790,12 +790,12 @@ test("rotation rejects an HTTP 200 failed business envelope", async () => {
   const plugin = await pluginFactory({ client: { auth: { set: async (auth) => saved.push(auth) } }, magpie: { option: () => 0 } })
   const orig = globalThis.fetch
   globalThis.fetch = async (url) => {
-    if (url.endsWith("/login/info")) return json({ success: true }, 200, { "Set-Cookie": "m_session_id=ms-bogus-token; Path=/" })
+    if (url.endsWith("/login/info")) return json({ success: true }, 200, { "Set-Cookie": "m_session_id=ms-" + "bogus-token; Path=/" })
     if (url.endsWith("/earn/rules")) return json({ success: true, data: [] })
     return json({ success: false, code: "InvalidAuthentication" }, 200)
   }
   try {
-    await plugin.auth.checkin(async () => ({ type: "api", key: "ms-original-token" }))
+    await plugin.auth.checkin(async () => ({ type: "api", key: "ms-" + "original-token" }))
     assert.equal(saved.length, 0, "failed envelope must not replace a working token")
   } finally { globalThis.fetch = orig }
 })
@@ -805,12 +805,12 @@ test("rotation rejects HTTP 200 carrying the not-signed-in business code", async
   const plugin = await pluginFactory({ client: { auth: { set: async (auth) => saved.push(auth) } }, magpie: { option: () => 0 } })
   const orig = globalThis.fetch
   globalThis.fetch = async (url) => {
-    if (url.endsWith("/login/info")) return json({ success: true }, 200, { "Set-Cookie": "m_session_id=ms-bogus-token; Path=/" })
+    if (url.endsWith("/login/info")) return json({ success: true }, 200, { "Set-Cookie": "m_session_id=ms-" + "bogus-token; Path=/" })
     if (url.endsWith("/earn/rules")) return json({ success: true, data: [] })
     return json({ Code: "10010101003", Message: "user not logged in" }, 200)
   }
   try {
-    await plugin.auth.checkin(async () => ({ type: "api", key: "ms-original-token" }))
+    await plugin.auth.checkin(async () => ({ type: "api", key: "ms-" + "original-token" }))
     assert.equal(saved.length, 0, "200 + not-signed-in code must not replace a working token")
   } finally { globalThis.fetch = orig }
 })
@@ -1638,7 +1638,7 @@ test("a 200 failed envelope advances neither the session nor the csrf", async ()
   const jar = T8.cookieJarFrom("ms-" + "r9-old-session")
   jar.set({ getSetCookie: () => ["csrf_token=C1"] }, { ok: true })
   const h = new Headers()
-  h.append("Set-Cookie", "m_session_id=ms-r9-new-session; Path=/")
+  h.append("Set-Cookie", "m_session_id=ms-" + "r9-new-session; Path=/")
   h.append("Set-Cookie", "csrf_token=C2; Path=/")
   const fetchImpl = async () => new Response(JSON.stringify({ success: false, code: "risk_control" }), { status: 200, headers: h })
   const res = await T8.requestJson(SITE, jar, "/openapi/v1/magicubes/balance", { fetchImpl, allowSession: true })
@@ -1831,7 +1831,7 @@ test("a cancelled tool call does not keep validating a rotation", async () => {
 })
 
 test("the hop budget cannot write back an unconfirmed final rotation", async () => {
-  const chain = ["ms-r10-hop-aaaa", "ms-r10-hop-bbbb", "ms-r10-hop-cccc", "ms-r10-hop-dddd", "ms-r10-hop-eeee"]
+  const chain = ["ms-" + "r10-hop-aaaa", "ms-" + "r10-hop-bbbb", "ms-" + "r10-hop-cccc", "ms-" + "r10-hop-dddd", "ms-" + "r10-hop-eeee"]
   let stored = chain[0]
   const plugin = await pluginFactory({ client: { auth: { set: async (a) => { stored = a.key } } } })
   const orig = globalThis.fetch
@@ -1937,7 +1937,31 @@ test("used% and amount/limit agree when overspending with balance left", () => {
     { id: 2, type: "SPEND_CONFIRM", total_amount: 30, gmt_created: day },
   ], total: 2, page_size: 50 } }
   const w = R10.summarize(balance, ledger, {}, { success: true, data: [] }).windows[0]
-  assert.equal(w.used, Math.min(100, Math.round((w.amount / w.limit) * 10000) / 100))
+  // Numeric anchors, not a self-proving identity: deriving `used` from the
+  // returned amount/limit is true for ANY denominator, so it pinned nothing.
+  assert.equal(w.amount, 30)
+  assert.equal(w.limit, 130, "overspending with balance left denominates spent+available, not earned")
+  assert.equal(w.used, 23.08)
+})
+
+test("the used% denominator picks the right branch in every overspend shape", () => {
+  const day = `${r8day()} 10:00:00`
+  const mk = (earned, spent, available) => {
+    const records = []
+    if (earned) records.push({ id: 1, type: "EARN", total_amount: earned, gmt_created: day })
+    if (spent) records.push({ id: 2, type: "SPEND_CONFIRM", total_amount: spent, gmt_created: day })
+    return R10.summarize(
+      { success: true, data: { available_balance: available } },
+      { success: true, data: { records, total: records.length, page_size: 50 } },
+      {}, { success: true, data: [] },
+    ).windows[0]
+  }
+  // earned>0, spent<=earned, balance left → earned is the denominator
+  assert.deepEqual([mk(100, 40, 5).amount, mk(100, 40, 5).limit, mk(100, 40, 5).used], [40, 100, 40])
+  // earned>0, spent>earned, no balance → earned, capped at 100
+  assert.deepEqual([mk(10, 30, 0).amount, mk(10, 30, 0).limit, mk(10, 30, 0).used], [30, 10, 100])
+  // no earnings at all → spent+available
+  assert.deepEqual([mk(0, 30, 70).amount, mk(0, 30, 70).limit, mk(0, 30, 70).used], [30, 100, 30])
 })
 
 test("a duplicated like_models entry is only attempted once", async () => {
@@ -1968,7 +1992,7 @@ test("the starred store prunes old rotation keys and keeps the newest", () => {
   for (let i = 0; i < 40; i++) R10.markStarred(`ms-r10-prune-${String(i).padStart(2, "0")}`, [`Qwen/M${i}`])
   const j = JSON.parse(readFileSync(R10.starredFile(), "utf8"))
   assert.ok(Object.keys(j).length <= 32, `keys must be bounded, got ${Object.keys(j).length}`)
-  assert.ok(R10.readStarred("ms-r10-prune-39").has("Qwen/M39"))
+  assert.ok(R10.readStarred("ms-" + "r10-prune-39").has("Qwen/M39"))
 })
 
 test("a declared-oversized body is cancelled, not left checked out", async () => {
@@ -2131,6 +2155,171 @@ test("spent-token evidence is never asserted from missing or identical tokens", 
   assert.equal(await R10.confirmSpentToken(A, "ms-" + "r11-guard-b", fetchImpl, ctrl.signal), false)
   assert.equal(calls, 0, "an already-cancelled call must not probe the site")
 })
+// ── Round 12 regressions: cross-site rotation retention, absent-credential signIn ──
+test("a rotation seen on an earlier site survives a later site's clean read", async () => {
+  const OLD = "ms-" + "r12-cross-old", NEW = "ms-" + "r12-cross-new"
+  const orig = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const cn = url.includes("model\u0073cope.cn")
+    if (url.includes("/balance")) {
+      // The issuing site hands out a new session, then its ledger step fails.
+      if (cn) return r8json({ success: true, data: { available_balance: 100 } }, 200, { "Set-Cookie": `m_session_id=${NEW}; Path=/` })
+      return r8json({ success: true, data: { available_balance: 100 } })
+    }
+    if (url.includes("/transactions")) {
+      if (cn) throw new Error("ledger bounce")
+      return r8json({ success: true, data: { records: [], total: 0, page_size: 50 } })
+    }
+    return r8json({ success: true })
+  }
+  try {
+    const data = await __test.readSiteData(OLD)
+    assert.equal(data.rotated, NEW, "the earlier site's rotation must not be dropped by a later clean site")
+  } finally { globalThis.fetch = orig }
+})
+
+test("an absent credential is not reported as an expired account", async () => {
+  const plugin = await pluginFactory({})
+  const u = await plugin.auth.usage(async () => null)
+  assert.ok(u.error, "the card still explains that a token is needed")
+  // magpie #6078 is a one-way ratchet: a transient empty read must not latch
+  // a healthy account into "signed out".
+  assert.equal(u.signIn, "kept")
+})
+
+test("write requests carry the decoded X-CSRF-TOKEN; reads do not", async () => {
+  R10.resetCatalogCache()
+  const seen = []
+  const orig = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    seen.push({ url, method: init.method || "GET", csrf: init.headers?.["X-CSRF-TOKEN"] })
+    if (url.endsWith("/login/info")) return r8json({ success: true }, 200, { "Set-Cookie": "csrf_token=a%2Fb; Path=/" })
+    if (url.includes("/earn/rules")) return r8json({ success: true, data: [{ rule_key: "interaction_like", today_remain: 1, today_used: 0, amount: 2 }] })
+    if (url.includes("/stars")) return r8json({ Code: 200, Success: true })
+    return r8json({ success: true, data: {} })
+  }
+  try {
+    await R10.runTasks(SITE, R10.cookieJarFrom("ms-" + "r12-csrf-token"),
+      { input: { magpie: { option: (_p, k) => (k === "auto_likes" ? 1 : k === "like_models" ? "Qwen/Qwen3.8-27B" : null) } } }, globalThis.fetch)
+    const put = seen.find((c) => c.method === "PUT")
+    assert.ok(put, "a star PUT must have been issued")
+    assert.equal(put.csrf, "a/b", "the write must carry the URL-decoded csrf token")
+    assert.ok(seen.filter((c) => c.method === "GET").every((c) => c.csrf === undefined), "reads must not carry a csrf header")
+  } finally { globalThis.fetch = orig; R10.resetCatalogCache() }
+})
+
+test("a 200 failed rules envelope WITH array data is still not a baseline", async () => {
+  R10.resetCatalogCache()
+  const stale = [{ rule_key: "daily_active", today_used: 1, today_remain: 0, today_earned_amount: 250, amount: 200 }]
+  const orig = globalThis.fetch
+  globalThis.fetch = async (url) => url.includes("/earn/rules")
+    ? r8json({ success: false, code: "risk_control", data: stale })
+    : r8json({ success: true })
+  try {
+    const r = await R10.runTasks(SITE, R10.cookieJarFrom("ms-" + "r12-rules-envelope"), { input: { magpie: { option: () => 0 } } }, globalThis.fetch)
+    assert.ok(!/到账 250/.test(r.message), r.message)
+    assert.match(r.message, /官网发放记录/, "a failed envelope must report an unknown grant, not a settled one")
+  } finally { globalThis.fetch = orig; R10.resetCatalogCache() }
+})
+
+test("the like pool pages under the wire cap instead of falling back to the chat set", async () => {
+  R10.resetCatalogCache()
+  const orig = globalThis.fetch
+  const sizes = []
+  // Live measurement: one dolphin row is ~8.6 KB of JSON, so a 100-row page is
+  // ~840 KiB and the 256 KiB wire cap rejects it.
+  const row = (i) => ({ Path: `org${i}`, Name: `model${i}`, Description: "x".repeat(8500) })
+  globalThis.fetch = async (url, init = {}) => {
+    if (url.includes("/dolphin/models")) {
+      const req = JSON.parse(init.body)
+      sizes.push(req.PageSize)
+      return r8json({ Success: true, Data: { Model: { Models: Array.from({ length: req.PageSize }, (_, k) => row((req.PageNumber - 1) * req.PageSize + k)) } } })
+    }
+    if (url.endsWith("/models")) return r8json({ data: Array.from({ length: 42 }, (_, i) => ({ id: `chat${i}/m${i}` })) })
+    return r8json({ success: true })
+  }
+  try {
+    const ids = await R10.likePoolIds(globalThis.fetch)
+    assert.ok(sizes.length > 0, "the full catalog must actually be paged")
+    assert.ok(sizes.every((n) => n * 8600 < 256 * 1024), `page size ${sizes[0]} must fit the wire cap`)
+    assert.ok(ids.length > 42, `pool ${ids.length} must exceed the 42-id inference fallback`)
+    assert.ok(ids.some((m) => m.startsWith("org")), "the pool must carry dolphin ids, not chat ids")
+  } finally { globalThis.fetch = orig; R10.resetCatalogCache() }
+})
+
+test("a mid-flight host abort cancels the wire and is not reported as claimed", async () => {
+  R10.resetCatalogCache()
+  const orig = globalThis.fetch
+  const ctrl = new AbortController()
+  let puts = 0
+  let abortedOnWire = false
+  globalThis.fetch = async (url, init = {}) => {
+    if (url.includes("/earn/rules")) return r8json({ success: true, data: [{ rule_key: "interaction_like", today_remain: 10, today_used: 0, amount: 2 }] })
+    if (url.includes("/stars") && init.method === "PUT") {
+      puts++
+      // Attach the wire listener first, then cancel: aborting before the
+      // listener exists would never fire it.
+      setTimeout(() => ctrl.abort(), 10)
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(resolve, 4000)
+        init.signal?.addEventListener("abort", () => { abortedOnWire = true; clearTimeout(t); reject(new DOMException("aborted", "AbortError")) }, { once: true })
+      })
+    }
+    return r8json({ success: true })
+  }
+  try {
+    const r = await R10.runTasks(SITE, R10.cookieJarFrom("ms-" + "r12-midabort"),
+      { input: { magpie: { option: (_p, k) => (k === "auto_likes" ? 5 : k === "like_models" ? "Qwen/Qwen3.8-27B" : null) } }, signal: ctrl.signal }, globalThis.fetch)
+    assert.equal(abortedOnWire, true, "the host signal must reach the in-flight request")
+    assert.equal(puts, 1, "no further PUT may be fired after the abort")
+    assert.equal(r.outcome, "failed", "a cancelled run must not claim the day's reward")
+    assert.match(r.message, /取消/)
+  } finally { globalThis.fetch = orig; R10.resetCatalogCache() }
+})
+
+test("tool-path rotation is refused while the old token still works on both sites", async () => {
+  const OLD = "ms-" + "r12-cross-old", NEW = "ms-" + "r12-cross-new"
+  const authFile = nodePath.join(STATE_TMP, "plugin-auth-r12-cross.json")
+  writeFileSync(authFile, JSON.stringify({ "msmoli-plus": { type: "api", key: OLD } }), "utf8")
+  const prevFile = process.env.MODELSCOPE_AUTH_FILE
+  process.env.MODELSCOPE_AUTH_FILE = authFile
+  const saved = []
+  const orig = globalThis.fetch
+  const run = async (oldWorks) => {
+    saved.length = 0
+    writeFileSync(authFile, JSON.stringify({ "msmoli-plus": { type: "api", key: OLD } }), "utf8")
+    const plugin = await pluginFactory({ client: { auth: { set: async (a) => saved.push(a.key) } }, magpie: { option: () => 0 } })
+    globalThis.fetch = async (url, init = {}) => {
+      const tok = (/m_session_id=([^;]+)/.exec(String(init.headers?.Cookie || "")) || [])[1] || ""
+      if (url.endsWith("/login/info")) return r8json({ success: true }, 200, { "Set-Cookie": `m_session_id=${NEW}; Path=/` })
+      if (url.includes("/balance")) {
+        if (!oldWorks && tok === OLD) return r8json({ Code: "10010101003", Message: "user not logged in" }, 401)
+        return r8json({ success: true, data: { available_balance: 1 } })
+      }
+      return r8json({ success: true, data: [] })
+    }
+    await plugin.tool.modelscope_checkin.execute({}, {})
+    return [...saved]
+  }
+  try {
+    assert.deepEqual(await run(true), [], "a still-live old token means the candidate is not proven cross-account")
+    assert.deepEqual(await run(false), [NEW], "a definitively spent old token lets the rotation through")
+  } finally {
+    globalThis.fetch = orig
+    if (prevFile === undefined) delete process.env.MODELSCOPE_AUTH_FILE
+    else process.env.MODELSCOPE_AUTH_FILE = prevFile
+  }
+})
+
+test("cookie deletion and model-id encoding are pinned at the unit level", () => {
+  // A bare empty value with no attributes is still a deletion.
+  assert.equal(R10.parseSetCookie("csrf_token=").deleted, true)
+  // The encoder itself must transform, even though validModelId's whitelist
+  // means the integration path can never feed it a character that changes.
+  assert.notEqual(R10.modelPath("org/a b"), "org/a b")
+  assert.equal(R10.validModelId("org/a b"), false)
+})
+
 test("cleanup temp state dir", () => {
   rmSync(STATE_TMP, { recursive: true, force: true })
   assert.ok(true)

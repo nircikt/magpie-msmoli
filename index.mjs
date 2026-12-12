@@ -1,4 +1,4 @@
-// ModelScope Magicube companion for magpie — v0.3.16
+// ModelScope Magicube companion for magpie — v0.3.17
 // Model calls (official OpenAI-compatible API), usage card, daily sign-in and
 // like tasks. All write actions are the account-holder's own: the plugin only
 // performs what a logged-in user does on the site (daily login, starring
@@ -15,7 +15,7 @@ const PROVIDER_NAME = "ModelScope 魔粒"
 const API_BASE = "https://api-inference.model\u0073cope.cn/v1"
 const API_ORIGIN = new URL(API_BASE).origin
 const SITES = ["https://model\u0073cope.cn", "https://model\u0073cope.ai"]
-const UA = "modelscope/0.3.16 (+https://model\u0073cope.cn)"
+const UA = "modelscope/0.3.17 (+https://model\u0073cope.cn)"
 const MAX_BODY = 256 * 1024
 const REQUEST_TIMEOUT_MS = 10_000
 const DEFAULT_MODEL = "Qwen/Qwen3.5-35B-A3B"
@@ -846,8 +846,8 @@ const earnedOf = (rule) => {
   return null
 }
 
-async function readRules(site, jar, fetchImpl) {
-  const result = await requestJson(site, jar, RULES_PATH, { fetchImpl, allowSession: true })
+async function readRules(site, jar, fetchImpl, signal) {
+  const result = await requestJson(site, jar, RULES_PATH, { fetchImpl, allowSession: true, signal })
   // A 200 carrying a failed envelope (or a non-array data) is NOT a valid empty
   // baseline: returning an empty Map here would make runTasks report the whole
   // historical grant as this run's gain. Treat it as a failed read (null).
@@ -867,6 +867,12 @@ const modelPath = (m) => m.split("/").map(encodeURIComponent).join("/")
 // ids exhausts after two days and then reports "目标已用完" forever.
 const LIKE_POOL_TTL = 10 * 60 * 1000
 const LIKE_POOL_MAX = 400
+// Measured on the live site: a PageSize=100 dolphin page is ~840 KiB, which the
+// MAX_BODY wire cap (256 KiB) rejects — the throw was swallowed below and the
+// pool silently fell back to the ~42-id inference list, exhausting in ~4 days.
+// 20 rows measure ~161 KiB, leaving headroom for fatter model records.
+const LIKE_POOL_PAGE = 20
+const LIKE_POOL_PAGES = Math.ceil(LIKE_POOL_MAX / LIKE_POOL_PAGE)
 let likePoolCache = { at: 0, ids: null }
 async function likePoolIds(fetchImpl = fetch) {
   if (likePoolCache.ids && likePoolCache.ids.length && Date.now() - likePoolCache.at < LIKE_POOL_TTL) return likePoolCache.ids
@@ -876,10 +882,10 @@ async function likePoolIds(fetchImpl = fetch) {
   // /v1/models list is only the chat-capable subset (~42 ids) and exhausts in
   // ~4 days at 10 likes/day; the site accepts a star on any published model.
   try {
-    for (let page = 1; page <= 4 && ids.length < LIKE_POOL_MAX; page++) {
+    for (let page = 1; page <= LIKE_POOL_PAGES && ids.length < LIKE_POOL_MAX; page++) {
       const { response, body } = await requestJson(SITES[0], cookieJarFrom(""), "/api/v1/dolphin/models", {
         method: "PUT",
-        body: { Criterion: [], Name: "", PageSize: 100, PageNumber: page, SortBy: "GmtModified", Target: "", SingleCriterion: [] },
+        body: { Criterion: [], Name: "", PageSize: LIKE_POOL_PAGE, PageNumber: page, SortBy: "GmtModified", Target: "", SingleCriterion: [] },
         fetchImpl,
       })
       const rows = body?.Data?.Model?.Models ?? body?.Data?.Models ?? []
@@ -890,7 +896,7 @@ async function likePoolIds(fetchImpl = fetch) {
         if (p && n) push(`${p}/${n}`)
         if (ids.length >= LIKE_POOL_MAX) break
       }
-      if (rows.length < 100) break
+      if (rows.length < LIKE_POOL_PAGE) break
     }
   } catch { /* fall back to the inference list below */ }
   if (!ids.length) {
@@ -930,12 +936,15 @@ async function runTasks(site, jar, opts, fetchImpl) {
   // so a snapshot taken after it can never show this run's gain. A failed read
   // stays null — substituting an empty Map would report the account's whole
   // historical grant as this run's gain.
-  const baseline = await readRules(site, jar, fetchImpl).catch(() => null)
+  const baseline = await readRules(site, jar, fetchImpl, opts.signal).catch(() => null)
   // ① sign-in: login/info both records the daily login and issues csrf cookies.
   let login
   try {
-    login = await requestJson(site, jar, AUTH_PATH, { fetchImpl, allowSession: true })
+    login = await requestJson(site, jar, AUTH_PATH, { fetchImpl, allowSession: true, signal: opts.signal })
   } catch (error) {
+    // A host cancellation is not a site failure, but it is not a collected
+    // reward either: report failed so the host retries later today.
+    if (opts.signal?.aborted) return { outcome: "failed", message: "每日登录已被取消" }
     return { outcome: "failed", message: `每日登录失败：${String(error?.message || error).slice(0, 120)}` }
   }
   if (unauthorizedOf(login)) {
@@ -945,7 +954,7 @@ async function runTasks(site, jar, opts, fetchImpl) {
     return { outcome: "failed", message: `每日登录失败：HTTP ${login.response.status}` }
   }
 
-  const before = (await readRules(site, jar, fetchImpl).catch(() => null)) || baseline || new Map()
+  const before = (await readRules(site, jar, fetchImpl, opts.signal).catch(() => null)) || baseline || new Map()
 
   // ② auto likes: bounded by the site's remaining count and the option, counted
   //    from the site's own reward counter, paced, and drawing fresh targets so a
@@ -983,17 +992,17 @@ async function runTasks(site, jar, opts, fetchImpl) {
         attempts++
         try {
           let res = await requestJson(site, jar, STARS_PATH.replace("{model}", modelPath(model)), {
-            method: "PUT", body: {}, fetchImpl, allowSession: true,
+            method: "PUT", body: {}, fetchImpl, allowSession: true, signal: opts.signal,
           })
           // A 403 here is CSRF/risk control, not a dead model: refresh the csrf
           // cookie via login/info once and retry this same target a single time.
           if (res.response.status === 403 && !csrfRetried) {
             csrfRetried = true
             if (opts.signal?.aborted) { cancelled = true; break }
-            await requestJson(site, jar, AUTH_PATH, { fetchImpl, allowSession: true }).catch(() => null)
+            await requestJson(site, jar, AUTH_PATH, { fetchImpl, allowSession: true, signal: opts.signal }).catch(() => null)
             if (opts.signal?.aborted) { cancelled = true; break }
             res = await requestJson(site, jar, STARS_PATH.replace("{model}", modelPath(model)), {
-              method: "PUT", body: {}, fetchImpl, allowSession: true,
+              method: "PUT", body: {}, fetchImpl, allowSession: true, signal: opts.signal,
             })
           }
           if (unauthorizedOf(res)) {
@@ -1008,6 +1017,9 @@ async function runTasks(site, jar, opts, fetchImpl) {
           // "站点暂时不可用". The attempt cap already bounds the waste.
           else { skipped++ }
         } catch {
+          // An aborted wire is the host cancelling, not a site outage: it must
+          // not trip the breaker nor be counted as a site error.
+          if (opts.signal?.aborted) { cancelled = true; break }
           // Transport failure: the SITE is unreachable, the model is fine.
           siteErrors++; consecutiveFail++
         }
@@ -1020,7 +1032,7 @@ async function runTasks(site, jar, opts, fetchImpl) {
   }
 
   // A cancelled run must not fire one more site read just for reporting.
-  const after = opts.signal?.aborted ? null : ((await readRules(site, jar, fetchImpl).catch(() => null)) || null)
+  const after = opts.signal?.aborted ? null : ((await readRules(site, jar, fetchImpl, opts.signal).catch(() => null)) || null)
   // ③ Report only what the site's counters show, against the pre-login baseline.
   const dailyKeys = ["daily_active", "aliyun_bindlogin"]
   const dailyBefore = baseline ? dailyKeys.reduce((sum, key) => sum + (earnedOf(baseline.get(key)) ?? 0), 0) : null
@@ -1074,7 +1086,12 @@ async function runTasks(site, jar, opts, fetchImpl) {
   // whole history has to follow the token the host keeps.
   if (jar.token !== startToken) markStarred(jar.token, [...new Set([...readStarred(startToken), ...newly])])
 
-  return { outcome: "claimed", message: [...new Set(parts)].join("；"), rotated: jar.token !== startToken ? jar.token : "" }
+  // A cancelled run only collected part of the day. Reporting "claimed" would
+  // stop the host retrying and silently drop the rest of the reward; a retry
+  // hits the site's idempotent already-claimed branch, so failed is safe.
+  const cut = cancelled || opts.signal?.aborted === true
+  if (cut && !parts.includes("喜欢任务已被取消")) parts.push("任务已被取消")
+  return { outcome: cut ? "failed" : "claimed", message: [...new Set(parts)].join("；"), rotated: jar.token !== startToken ? jar.token : "" }
 }
 
 // Account display name from login/info (Data.Name), cached per token so the
@@ -1141,7 +1158,7 @@ async function readSiteData(token, fetchImpl = fetch) {
         const rules = await requestJson(site, jar, RULES_PATH, { fetchImpl }).catch(() => null)
         const walked = await readLedger(site, jar, ledger, fetchImpl)
         const user = await readUserName(site, jar, token, fetchImpl, retry.body)
-        return { ...summarize(again.body, walked.body, rate?.body, rules?.body, Date.now(), walked.partial), ...(user ? { user } : {}), rotated: jar.token !== token ? jar.token : "" }
+        return { ...summarize(again.body, walked.body, rate?.body, rules?.body, Date.now(), walked.partial), ...(user ? { user } : {}), rotated: rotated || (jar.token !== token ? jar.token : "") }
       }
       if (!balance.response.ok) throw new Error(`余额接口 HTTP ${balance.response.status}`)
       if (!okEnvelope(balance.body)) throw new Error("余额接口返回失败")
@@ -1151,7 +1168,7 @@ async function readSiteData(token, fetchImpl = fetch) {
       const rules = await requestJson(site, jar, RULES_PATH, { fetchImpl }).catch(() => null)
       const walked = await readLedger(site, jar, ledger, fetchImpl)
       const user = await readUserName(site, jar, token, fetchImpl)
-      return { ...summarize(balance.body, walked.body, rate?.body, rules?.body, Date.now(), walked.partial), ...(user ? { user } : {}), rotated: jar.token !== token ? jar.token : "" }
+      return { ...summarize(balance.body, walked.body, rate?.body, rules?.body, Date.now(), walked.partial), ...(user ? { user } : {}), rotated: rotated || (jar.token !== token ? jar.token : "") }
     } catch (error) {
       if (jar.token !== token) rotated = jar.token
       failures.push(error)
@@ -1436,7 +1453,7 @@ async function MsmoliPlusPlugin(input = {}) {
       async usage(getAuth) {
         let token = ""
         try { token = tokenOf(await getAuth()) } catch (error) { return { error: safeError(error) } }
-        if (!token) return { error: "请登录并填写 ModelScope ms- 访问令牌", signIn: "expired" }
+        if (!token) return { error: "请登录并填写 ModelScope ms- 访问令牌", signIn: "kept" }
         try {
           const data = await lockAndRefresh(getAuth, token, async (fresh) => {
             try {

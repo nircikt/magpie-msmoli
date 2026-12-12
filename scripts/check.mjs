@@ -87,31 +87,41 @@ const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
   if (e.isDirectory()) return e.name === "node_modules" || e.name === ".git" ? [] : walk(p)
   return /\.(mjs|js|json|md|html|svg|txt)$/.test(e.name) ? [p] : []
 })
+// A whitelisted path that does not resolve must FAIL, not be silently skipped:
+// shipping less than the manifest claims is itself a delivery defect.
+const coverage = []
 const targets = [...new Set(shipped.flatMap((f) => {
   const p = path.join(root, f)
-  try { return statSync(p).isDirectory() ? walk(p) : [p] } catch { return [] }
+  let st
+  try { st = statSync(p) } catch { coverage.push([f, 0]); return [] }
+  const list = st.isDirectory() ? walk(p) : [p]
+  coverage.push([f, list.length])
+  return list
 }))]
 let leak = false, localPath = false, shapeLeak = false
 // A real credential can carry any printable ASCII the runtime accepts, not just
-// [A-Za-z0-9._-], and can be shorter than 16 chars. Scan the shipped runtime and
-// docs with the runtime's own class; regex-source text (TOKEN_SHAPE, this scan)
-// is excluded by its metacharacters, which no issued token contains.
+// [A-Za-z0-9._-], and can be shorter than 16 chars. Scan EVERY shipped file with
+// the runtime's own class — test/ ships too (pkg.files), so exempting it let a
+// short or punctuation-bearing pasted token pass the gate. Fixtures stay clean
+// by splitting the prefix ("ms-" + "…"): the space breaks the printable run.
+// Regex-source text (TOKEN_SHAPE, this scan) is excluded by its metacharacters.
 const META = /[\\[\]{}()^$|?*+]/
 for (const p of targets) {
   if (!statSync(p).isFile()) continue
   const text = readFileSync(p, "utf8")
   const rel = path.relative(root, p)
   if (/ms-[A-Za-z0-9._-]{16,}/.test(text)) { leak = true; console.log("    token literal in", rel) }
-  if (!rel.startsWith("test" + path.sep)) {
-    const hits = (text.match(/ms-[\x21-\x7e]{8,}/g) || []).filter((m) => !META.test(m.slice(3)))
-    if (hits.length) { shapeLeak = true; console.log("    runtime-shaped token literal in", rel, hits.length) }
-  }
+  const hits = (text.match(/ms-[\x21-\x7e]{8,}/g) || []).filter((m) => !META.test(m.slice(3)))
+  if (hits.length) { shapeLeak = true; console.log("    runtime-shaped token literal in", rel, hits.length) }
   if (/C:\\Users|D:\\DSH|\/Users\/c/.test(text)) { localPath = true; console.log("    local path in", rel) }
 }
 ok("no real token literal in shipped source", !leak)
-ok("no runtime-shaped token literal outside tests", !shapeLeak)
+ok("no runtime-shaped token literal in any shipped file", !shapeLeak)
 ok("no local machine path in shipped source", !localPath)
-ok("hygiene scan covers the whole files whitelist", targets.length >= 4)
+// Per-entry coverage, not a headcount: a missing whitelisted path must fail.
+const uncovered = coverage.filter(([, n]) => n === 0).map(([f]) => f)
+if (uncovered.length) console.log("    whitelisted paths not scanned:", uncovered.join(", "))
+ok("every whitelisted path exists and is scanned", uncovered.length === 0)
 
 console.log(`\ncheck: ${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)
